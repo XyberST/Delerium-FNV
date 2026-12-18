@@ -41,6 +41,7 @@ struct ExtraCfg {
 	float driveSoftAbove = 60.0f;        // mean distance (game units) above which the pull is softened
 	float driveMaxCatchUp = 50.0f;       // never ask a body to close more than this many units at once
 	float driveMaxAngular = 10.0f;       // rad/s
+	float fallFeed = 1.0f;               // share of the falling speed above 4 m/s given to the bodies directly, so they keep up in a long fall (0 = off)
 	float driveGiveUpDistance = 220.0f;  // mean distance at which the corpse is left to the game
 	float driveGiveUpSeconds = 0.5f;     // ... but not before this much simulated time
 	// timing

@@ -35,6 +35,7 @@ void ObserveSetExtra(const ExtraCfg& c) { g_gsDirty = true; g_x = c; g_burnKw = 
 void ObserveSetReloadHook(void (*fn)(), int vk) { g_reloadFn = fn; g_reloadVk = vk; }
 static bool g_hitLoc = true; static float g_hitMin = 1.0f, g_mulHead = 0.0f, g_mulTorso = 1.0f, g_mulPelvis = 0.8f, g_mulLeg = 0.4f, g_mulArm = 1.3f;
 static bool g_driveBodies = true; static float g_driveGain = 1.0f, g_driveMax = 8.0f, g_driveAngGain = 0.4f;
+static bool g_groundTrusted = false;                              // the chosen ray layer has seen a real floor in this run, so a ray that finds nothing means a drop, not a wrong layer
 static bool g_worldCollision, g_calibrate, g_groundAuto, g_groundReady = true, g_release = true; static unsigned g_calibTries; static float g_restSpeed = 1.5f; static unsigned g_restFrames = 30; static uint32_t g_groundFilter = 0x011F0025; static float g_groundCell = 0.35f; static int g_groundHalf = 10;
 static float g_velScale = 1.0f, g_shotHealth = 1.0f; static bool g_keyframe = true, g_skipDismembered = true;
 static int g_started;                                         // sessions begun this run (verbose logging for the first few only)
@@ -49,7 +50,7 @@ void ObserveSetRelease(bool on, float restSpeed, unsigned restFrames) { g_releas
 void ObserveSetBodies(bool keyframeGameBodies, bool skipDismembered) { g_keyframe = keyframeGameBodies; g_skipDismembered = skipDismembered; }
 void ObserveSetTuning(float velocityScale, float shotHealth) { g_velScale = std::max(0.0f, std::min(velocityScale, 4.0f)); g_shotHealth = std::max(0.1f, shotHealth); }
 // an auto-chosen ground layer survives a live reload
-void ObserveSetWorld(bool collision, bool calibrate, uint32_t filter, float cell, int half) { g_worldCollision = collision; g_calibrate = calibrate; g_groundAuto = filter == 0; if (filter) { g_groundReady = true; g_groundFilter = filter; } else if (!g_calibDone) { g_groundReady = false; g_groundFilter = 0x011F0025; } g_groundCell = std::max(0.15f, cell); g_groundHalf = std::max(2, std::min(half, 16)); }
+void ObserveSetWorld(bool collision, bool calibrate, uint32_t filter, float cell, int half) { g_groundTrusted = false; g_worldCollision = collision; g_calibrate = calibrate; g_groundAuto = filter == 0; if (filter) { g_groundReady = true; g_groundFilter = filter; } else if (!g_calibDone) { g_groundReady = false; g_groundFilter = 0x011F0025; } g_groundCell = std::max(0.15f, cell); g_groundHalf = std::max(2, std::min(half, 16)); }
 void ObserveSetLimits(int maxActors, float simSeconds, float holdSeconds) { g_maxActors = std::max(1, std::min(maxActors, 8)); g_simSeconds = simSeconds; g_holdSeconds = holdSeconds; }
 void ObserveInit(EngineApi* api, void* fit, const char* dir) {
 	g_api = api; g_fit = (NmBuild*)fit; g_enabled = true;
@@ -140,9 +141,9 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 struct Session {
 	double stageMs[3] = { 0, 0, 0 };                              // start-up timings
 	float lastHitT = -9, lastImpT = -9, extended = 0; int hits = 0, hitWType = -1; LONG impSeen = 0; DWORD startTick = 0, dmgSeen = 0;   // shooting it while it is dying; the weapon type of the killing hit
-	float gUp = 1.4f, gDown = 1.3f;                           // how far above and below gRef the ground rays reach (the first mesh: 1.4 / 1.3 m, a followed one: 0.5 / 7 m)
+	bool gOpen = false; float gFrom = 0;                      // the ground under it has a drop deeper than the rays reached; the body's height when that mesh was asked for
 	float shakeSign = 1.0f; bool needDynamic = false, resyncArmed = true, pendShorten = false; float shortenAt = 0, peakSpeed = 0, impScale = 1; int driveWorstPart = -1, nGround = 0; const char* endWhy = nullptr;   // death fallback; resync hysteresis; deferred shortening; the end-of-session summary
-	float driveMaxErr = 0, lastResync = -9, gRef = 0, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0; unsigned gHits0 = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
+	float driveMaxErr = 0, lastResync = -9, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
 	bool drown = false; float waterZ = 0;                       // died in water
 	uint32_t unconState = 3; bool hitFire = false, hitShock = false; int hitLoc = -1;   // life state it went down with (3 unconscious, 6 essential down); the game's hit data
 	bool unconscious = false; int woundPart = -1; int lodFrame = 0; float lodRate = 0;   // life state 3; the rig part that was hit (-1 unknown); distance-based step rate
@@ -261,17 +262,17 @@ static bool CalibrateRays(const Session& s) {
 	return true;
 }
 
-// Ground sampler: (x, y) in the actor's root frame, metres. Casts a vertical ray in game space and returns the height in the same frame.
-static bool GroundRayCb(void* ctx, float x, float y, float& z) {
-	Session& s = *(Session*)ctx; if (s.groundFailed) return false;
+// Ground sampler: (x, y) and the heights in the actor's root frame, metres. Casts a vertical ray in game space and returns the height in the same frame.
+static int GroundRayCb(void* ctx, float x, float y, float topM, float bottomM, float& z) {
+	Session& s = *(Session*)ctx; if (s.groundFailed) return -1;
 	const float toUnits = (s.rootW.S != 0 ? s.rootW.S : 1.0f) / kUnit;                  // metres in the root frame -> game units
 	V3 w = mulMV(s.rootW.R, V3{ x * toUnits, y * toUnits, 0 });
-	const float top = s.rootW.T[2] + (s.gRef + s.gUp) * toUnits, bottom = s.rootW.T[2] + (s.gRef - s.gDown) * toUnits;   // from above the head to below the feet
+	const float top = s.rootW.T[2] + topM * toUnits, bottom = s.rootW.T[2] + bottomM * toUnits;
 	float from[3] = { s.rootW.T[0] + w.x, s.rootW.T[1] + w.y, top }, to[3] = { from[0], from[1], bottom };
 	bool hit = false; float fr = 1, n[3];
-	if (!PickCast(from, to, g_groundFilter, hit, fr, n)) { s.groundFailed = true; return false; }
-	if (!hit || fr >= 1.0f) return false;
-	z = (top - (top - bottom) * fr - s.rootW.T[2]) / toUnits; s.groundHits++; return true;
+	if (!PickCast(from, to, g_groundFilter, hit, fr, n)) { s.groundFailed = true; return -1; }
+	if (!hit || fr >= 1.0f) return 0;
+	z = (top - (top - bottom) * fr - s.rootW.T[2]) / toUnits; s.groundHits++; return 1;
 }
 
 static unsigned HiddenMask(const Session& s) {                    // bit i set = rig part i's bone is scaled to (almost) nothing, i.e. cut off
@@ -407,7 +408,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	}
 	if ((g_calibrate || (g_worldCollision && g_groundAuto)) && !g_calibDone && PickWorld()) { bool done = CalibrateRays(*s); if (done || ++g_calibTries >= 6) g_calibDone = true; }   // retried on later kills until it has run
 	
-	if (g_worldCollision && PickWorld() && g_groundReady && s->floorDrop <= 0.0f) { s->ground = new GroundGrid(); GroundInit(*s->ground, 0, 0, g_groundCell, g_groundHalf, -1.0f, 0.9f); }
+	if (g_worldCollision && PickWorld() && g_groundReady && s->floorDrop <= 0.0f) { s->ground = new GroundGrid(); GroundInit(*s->ground, 0, 0, g_groundCell, g_groundHalf); }
 	LARGE_INTEGER c; QueryPerformanceCounter(&c); s->t0 = c; s->last = c; s->phase = 1;
 	s->beginMs = NowMs() - b0;
 	g_active.push_back(s);
@@ -492,13 +493,17 @@ static void DriveBodies(Session& s, const float* tr) {
 	const float tau = g_x.driveTau, maxLin = g_driveMax * (s.kind >= 3 ? 2.0f : 1.0f) / kUnit / 7.0f, maxAng = g_x.driveMaxAngular;
 	// Blocked bodies (a fence, a wall) must not be pushed ever harder: that tunnels them through. The further behind the bodies are on average, the softer the push.
 	const float soft = s.driveErr > g_x.driveSoftAbove ? std::max(0.2f, g_x.driveSoftAbove / s.driveErr) : 1.0f;    // Havok units per second = game units per second / 7
+	// A long fall: the pull alone trails a fast body by speed x Tau and stops at DriveMaxSpeed, which looked like a wall to the resync and slowed the fall. The part of the falling speed above 4 m/s is
+	// given to the bodies directly, but only while they keep up (so they are never rammed into a floor the simulation does not know).
+	V3 fall{ 0, 0, 0 };
+	if (g_x.fallFeed > 0 && s.driveErr < g_x.driveSoftAbove) { float com[3], cv[3] = { 0, 0, 0 }; if (g_api->nm_agent_get_com(s.agent, com, cv) >= 0 && cv[2] < -4.0f) fall = mulMV(s.rootW.R, V3{ 0, 0, (cv[2] + 4.0f) * g_x.fallFeed * s.rootW.S / kUnit / 7.0f }); }
 	float errSum = 0, errMax = 0; unsigned n = 0;
 	for (auto& d : s.dbodies) {
 		WorldXform tw, now; if (!TargetWorld(s, P, Qp, d.node, tw) || !NodeWorld(d.node, now)) continue;
 		if (now.S < g_x.hiddenScale * (s.rootW.S != 0 ? s.rootW.S : 1.0f)) continue;                 // a cut-off limb is the game's business
 		V3 e{ tw.T[0] - now.T[0], tw.T[1] - now.T[1], tw.T[2] - now.T[2] }; errSum += len(e); n++; if (len(e) > errMax) { errMax = len(e); auto wp = s.rotPart.find(d.node); s.driveWorstPart = wp == s.rotPart.end() ? -1 : wp->second; }
 		if (len(e) > g_x.driveMaxCatchUp) e = e * (g_x.driveMaxCatchUp / len(e));                                  // never ask for more than about 0.7 m of catching up at once
-		V3 lin = e * (g_driveGain * soft / tau / 7.0f); float ll = len(lin); if (ll > maxLin) lin = lin * (maxLin / ll);
+		V3 lin = e * (g_driveGain * soft / tau / 7.0f); float ll = len(lin); if (ll > maxLin) lin = lin * (maxLin / ll); lin = lin + fall;
 		float Re[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) Re[r * 3 + c] = tw.R[r * 3] * now.R[c * 3] + tw.R[r * 3 + 1] * now.R[c * 3 + 1] + tw.R[r * 3 + 2] * now.R[c * 3 + 2];   // target * current^T
 		normaliseCols(Re); Q q = norm(fromMat(Re)); if (q.w < 0) { q = { -q.x, -q.y, -q.z, -q.w }; }
 		float sh = std::sqrt(std::max(0.0f, 1.0f - q.w * q.w)); float ang = 2.0f * std::atan2(sh, q.w);
@@ -695,18 +700,19 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	s.world = g_api->nm_world_create();
 	bool meshed = false;
 	if (s.ground) {
-		int total = s.ground->total();
-		if (s.groundFailed || s.groundHits < (unsigned)(total / 10)) { if (s.verbose) Log("observe[%u]: ground: %u of %d rays hit, not trusted, using a flat floor (check GroundFilter)", s.id, s.groundHits, total); }
-		else {
-			std::vector<float> pos; std::vector<uint32_t> tri; float low = GroundMesh(*s.ground, 0.0f, pos, tri);
-			if (g_api->nm_world_add_mesh(s.world, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0) {
-				g_api->nm_world_add_floor(s.world, 0, 0, low - 0.3f, g_x.floorHalfMesh); meshed = true; s.meshed = true; s.gLow = low; s.gcx = 0; s.gcy = 0; s.gRef = 0;
-				if (s.verbose) Log("observe[%u]: ground mesh from %u/%d rays, lowest %.2f m, %d triangles", s.id, s.groundHits, total, low, (int)tri.size() / 3);
-			}
+		const int total = s.ground->total(), cells = s.ground->count(kCellGround), open = s.ground->count(kCellOpen);
+		std::vector<float> pos; std::vector<uint32_t> tri; GroundResult gr;
+		if (!s.groundFailed) gr = GroundMesh(*s.ground, g_groundTrusted, pos, tri);
+		if (!gr.use) { if (s.verbose) Log("observe[%u]: ground: %d of %d cells found, %d open, not trusted, using a flat floor (check GroundFilter)", s.id, cells, total, open); }
+		else if (tri.empty() || g_api->nm_world_add_mesh(s.world, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0) {
+			if (cells >= total * 2 / 5) g_groundTrusted = true;
+			g_api->nm_world_add_floor(s.world, 0, 0, gr.floorZ, g_x.floorHalfMesh); meshed = true; s.meshed = true; s.gLow = gr.low; s.gOpen = gr.open; s.gFrom = p[0].z; s.gcx = 0; s.gcy = 0;
+			if (s.verbose) Log("observe[%u]: ground mesh from %d/%d cells, %d over a drop, lowest %.2f m, %d triangles", s.id, cells, total, open, gr.low, (int)tri.size() / 3);
 		}
 		delete s.ground; s.ground = nullptr;
 	}
 	if (!meshed) g_api->nm_world_add_floor(s.world, 0, 0, s.floorDrop > 0 ? -s.floorDrop - 0.02f : 0.0f, g_x.floorHalfFlat);
+	if (!meshed && g_worldCollision && g_groundReady && !s.groundFailed) { s.meshed = true; s.gLow = s.floorDrop > 0 ? -s.floorDrop : 0.0f; s.gcx = 1e6f; }   // killed in the air or over a drop: look for the real ground at once instead of keeping the flat floor
 	const double T1 = NowMs();
 	s.agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
 	if (!s.agent) return false;
@@ -928,17 +934,19 @@ static void ResyncAgent(Session& s) {
 // Ground following: a fresh mesh around the body, sampled a few rays a frame, then swapped in for the world (the engine's world is just the collision data passed to each step).
 static void FinishGround(Session& s) {
 	GroundGrid* g = s.gnext; s.gnext = nullptr; if (!g) return;
-	const int okCells = (int)std::count(g->ok.begin(), g->ok.end(), (uint8_t)1);                    // cells with a ground height inside the window
-	if (okCells >= g->total() * 2 / 5) {                                // a mesh made mostly of guesses would be a floor in mid-air
-		std::vector<float> pos; std::vector<uint32_t> tri; const float low = GroundMesh(*g, s.gRef - s.gDown, pos, tri);
+	if (s.groundFailed) { delete g; return; }
+	const int cells = g->count(kCellGround), open = g->count(kCellOpen);
+	std::vector<float> pos; std::vector<uint32_t> tri; const GroundResult gr = GroundMesh(*g, g_groundTrusted, pos, tri);
+	if (gr.use) {
 		NmWorld* w2 = g_api->nm_world_create();
-		if (w2 && g_api->nm_world_add_mesh(w2, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0) {
-			g_api->nm_world_add_floor(w2, g->cx, g->cy, low - 1.2f, g_x.floorHalfMesh);
+		if (w2 && (tri.empty() || g_api->nm_world_add_mesh(w2, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0)) {
+			if (cells >= g->total() * 2 / 5) g_groundTrusted = true;
+			g_api->nm_world_add_floor(w2, g->cx, g->cy, gr.floorZ, g_x.floorHalfMesh);
 			NmWorld* old = s.world; s.world = w2; if (old) g_api->nm_world_destroy(old);
-			s.gcx = g->cx; s.gcy = g->cy; s.gLow = low; s.nGround++;
-			static int said = 0; if (said++ < 12) Log("observe[%u]: ground followed the body: new mesh around (%.1f, %.1f) m, lowest %.2f m, %d triangles", s.id, g->cx, g->cy, low, (int)tri.size() / 3);
+			s.gcx = g->cx; s.gcy = g->cy; s.gLow = gr.low; s.gOpen = gr.open; s.nGround++;
+			static int said = 0; if (said++ < 20) Log("observe[%u]: ground followed the body: new mesh around (%.1f, %.1f) m, %d of %d cells, %d over a drop, lowest %.2f m, %d triangles", s.id, g->cx, g->cy, cells, g->total(), open, gr.low, (int)tri.size() / 3);
 		} else if (w2) g_api->nm_world_destroy(w2);
-	} else { s.gLast = s.rt + 0.4f; static int said = 0; if (said++ < 12) Log("observe[%u]: no ground under the body yet (%d of %d rays found a surface), keeping the old mesh", s.id, okCells, g->total()); }
+	} else { s.gLast = s.rt + 0.4f; static int said = 0; if (said++ < 12) Log("observe[%u]: no ground under the body yet (%d of %d cells found, %d open), keeping the old mesh", s.id, cells, g->total(), open); }
 	delete g;
 }
 static void PruneCutOff(Session& s) {
@@ -979,7 +987,7 @@ static bool Step(Session& s) {
 	}
 	if (s.phase == 1) {                                                                      // let the game's own ragdoll run a few frames so its kill impulse shows up as velocity
 		V3 p[21]; Q q[21]; LARGE_INTEGER c; QueryPerformanceCounter(&c);
-		if (s.ground && !s.ground->done()) GroundWork(*s.ground, 120, GroundRayCb, &s);          // the grid is sampled over the warm-up frames to avoid a hitch
+		if (s.ground && !s.ground->done()) GroundWork(*s.ground, 150, GroundRayCb, &s);          // the grid is sampled over the warm-up frames to avoid a hitch
 		if (!CapturePose(s, p, q)) return false;
 		ProbeBodies(s, p, c);
 		if (++s.warm < 4) { memcpy(s.p0, p, sizeof p); memcpy(s.q0, q, sizeof q); s.t0 = c; return true; }
@@ -1033,10 +1041,9 @@ static bool Step(Session& s) {
 					const float px = s.tr[0], py = s.tr[1], pz = s.tr[2], reach = g_groundHalf * g_groundCell, look = 0.4f;
 					float com[3] = { 0, 0, 0 }, cv[3] = { 0, 0, 0 }; g_api->nm_agent_get_com(s.agent, com, cv);                    // where the body is heading, not just where it is
 					const float qx = px + cv[0] * look, qy = py + cv[1] * look, dx = qx - s.gcx, dy = qy - s.gcy;
-					if (std::sqrt(dx * dx + dy * dy) > reach * g_x.groundFollowDist || pz < s.gLow - 0.1f) {
+					if (std::sqrt(dx * dx + dy * dy) > reach * g_x.groundFollowDist || pz < s.gLow - 0.1f || (s.gOpen && pz < s.gFrom - 2.0f)) {
 						float cx = qx, cy = qy; { const float ex = cx - px, ey = cy - py, el = std::sqrt(ex * ex + ey * ey), lim = reach * 0.6f; if (el > lim) { cx = px + ex / el * lim; cy = py + ey / el * lim; } }
-						const float zr = pz; s.gUp = 0.5f; s.gDown = 7.0f;                              // the surface under the body, wherever it is within 7 m, not a floor guessed at the body's own height
-						s.gnext = new GroundGrid(); s.gRef = zr; GroundInit(*s.gnext, cx, cy, g_groundCell, g_groundHalf, zr - 7.0f, zr + 0.4f); s.gHits0 = s.groundHits; s.gLast = s.rt;
+						s.gnext = new GroundGrid(); GroundInitFollow(*s.gnext, cx, cy, g_groundCell, g_groundHalf, pz, -cv[2]); s.gFrom = pz; s.gLast = s.rt;   // the surface under the body, not a floor guessed at the body's own height
 					}
 				}
 			}

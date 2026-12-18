@@ -65,6 +65,7 @@ struct ExtraCfg {
 	bool shotReact = true; float shotRapidWindow = 0.35f, shotExtend = 1.5f, shotMaxExtend = 4.0f, shotShorten = 0.35f, shotPush = 12.0f;   // shooting an actor that is dying on its feet
 	bool tapImpulses = true; float tapFeed = 1.0f, tapMin = 0.05f;   // impulses the game applies to a Delirium body (bullets, other mods) are fed into the simulation
 	bool resync = true; float resyncMean = 25.0f, resyncMax = 60.0f, resyncGap = 0.25f, resyncKeep = 0.75f; int resyncGiveUp = 14;   // when the game's bodies are held back (a wall), the simulation is moved to where they really are
+	bool realCollision = true; float realRadius = 5.0f; int realMaxTris = 20000;   // read the game's own collision (walls, stairs, railings, terrain) around the body instead of sampling the floor with rays
 	bool groundFollow = true; float groundFollowDist = 0.45f;   // the ground mesh is rebuilt around the body as it moves (stairs, slopes)
 	float impulsePlayer = 1.0f, maxLaunchSpeed = 35.0f, blastSpeed = 14.0f;   // the player's own kill impulse multiplier; no body part leaves faster than this (m/s); without weapon data a kill faster than blastSpeed counts as a blast
 	bool deathFallback = true, playerDeathCam = true;   // actors that die without a damage event (console kill, script, poison) start from the life state; a first-person player death switches to the third-person camera

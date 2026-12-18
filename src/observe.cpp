@@ -9,6 +9,7 @@
 #include "ingame.h"
 #include "pick.h"
 #include "ground.h"
+#include "statics.h"
 #include "log.h"
 #include "script.h"
 #include <windows.h>
@@ -35,6 +36,7 @@ void ObserveSetExtra(const ExtraCfg& c) { g_gsDirty = true; g_x = c; g_burnKw = 
 void ObserveSetReloadHook(void (*fn)(), int vk) { g_reloadFn = fn; g_reloadVk = vk; }
 static bool g_hitLoc = true; static float g_hitMin = 1.0f, g_mulHead = 0.0f, g_mulTorso = 1.0f, g_mulPelvis = 0.8f, g_mulLeg = 0.4f, g_mulArm = 1.3f;
 static bool g_driveBodies = true; static float g_driveGain = 1.0f, g_driveMax = 8.0f, g_driveAngGain = 0.4f;
+static bool g_realTrusted = false; static int g_realUpsideDown = 0;   // the game's collision has given a floor the right way up at least once; floors seen from below (a sign the reader is wrong)
 static bool g_groundTrusted = false;                              // the chosen ray layer has seen a real floor in this run, so a ray that finds nothing means a drop, not a wrong layer
 static bool g_worldCollision, g_calibrate, g_groundAuto, g_groundReady = true, g_release = true; static unsigned g_calibTries; static float g_restSpeed = 1.5f; static unsigned g_restFrames = 30; static uint32_t g_groundFilter = 0x011F0025; static float g_groundCell = 0.35f; static int g_groundHalf = 10;
 static float g_velScale = 1.0f, g_shotHealth = 1.0f; static bool g_keyframe = true, g_skipDismembered = true;
@@ -141,7 +143,7 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 struct Session {
 	double stageMs[3] = { 0, 0, 0 };                              // start-up timings
 	float lastHitT = -9, lastImpT = -9, extended = 0; int hits = 0, hitWType = -1; LONG impSeen = 0; DWORD startTick = 0, dmgSeen = 0;   // shooting it while it is dying; the weapon type of the killing hit
-	bool gOpen = false; float gFrom = 0;                      // the ground under it has a drop deeper than the rays reached; the body's height when that mesh was asked for
+	bool real = false; bool gOpen = false; float gFrom = 0;                      // the ground under it has a drop deeper than the rays reached; the body's height when that mesh was asked for
 	float shakeSign = 1.0f; bool needDynamic = false, resyncArmed = true, pendShorten = false; float shortenAt = 0, peakSpeed = 0, impScale = 1; int driveWorstPart = -1, nGround = 0; const char* endWhy = nullptr;   // death fallback; resync hysteresis; deferred shortening; the end-of-session summary
 	float driveMaxErr = 0, lastResync = -9, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
 	bool drown = false; float waterZ = 0;                       // died in water
@@ -273,6 +275,26 @@ static int GroundRayCb(void* ctx, float x, float y, float topM, float bottomM, f
 	if (!PickCast(from, to, g_groundFilter, hit, fr, n)) { s.groundFailed = true; return -1; }
 	if (!hit || fr >= 1.0f) return 0;
 	z = (top - (top - bottom) * fr - s.rootW.T[2]) / toUnits; s.groundHits++; return 1;
+}
+
+// The game's own collision around a point (metres, root frame) as an engine world. Null when it is off, unreadable or has no floor where one is expected: the caller then samples the ground with rays.
+static NmWorld* RealWorld(Session& s, const float c[3], float fallSpeed) {
+	if (!g_x.realCollision || !g_worldCollision || g_realUpsideDown >= 4) return nullptr;
+	uint32_t hk = 0; if (!PickWorld() || !Rd(PickWorld() + 8, &hk, 4)) return nullptr;
+	const double t0 = NowMs(); const float down = std::max(8.0f, std::min(fallSpeed, 20.0f));
+	StaticTris t; StaticStats st; static int said = 0;
+	if (!GatherStatics(hk, s.rootW, kUnit, c, g_x.realRadius, 3.0f, down, (size_t)std::max(100, g_x.realMaxTris), t, st)) { if (said++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected, using the sampled ground", s.id, hk); return nullptr; }
+	float facing = 0; const float below = StaticsBelow(t, c, facing);
+	const bool floor = below >= 0 && facing > 0; if (floor) g_realTrusted = true; else if (below >= 0 && below < 1.5f && ++g_realUpsideDown == 4) Log("real collision: floors are the wrong way up, switched off for this run (please send this log)");
+	NmWorld* w = nullptr;
+	if (floor || (below < 0 && g_realTrusted)) {                                               // nothing below is believed only once the reader has proved itself
+		w = g_api->nm_world_create();
+		if (w && t.count() && g_api->nm_world_add_mesh(w, t.pos.data(), (int)t.pos.size() / 3, t.tri.data(), (int)t.count(), nullptr) != 0) { g_api->nm_world_destroy(w); w = nullptr; }
+		if (w) g_api->nm_world_add_floor(w, c[0], c[1], c[2] - down - 1.2f, g_x.floorHalfMesh);
+	}
+	if (said++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s, %.1f ms%s%s", s.id, w ? "used" : "not used", (unsigned)t.count(),
+		st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", NowMs() - t0, st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
+	return w;
 }
 
 static unsigned HiddenMask(const Session& s) {                    // bit i set = rig part i's bone is scaled to (almost) nothing, i.e. cut off
@@ -408,7 +430,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	}
 	if ((g_calibrate || (g_worldCollision && g_groundAuto)) && !g_calibDone && PickWorld()) { bool done = CalibrateRays(*s); if (done || ++g_calibTries >= 6) g_calibDone = true; }   // retried on later kills until it has run
 	
-	if (g_worldCollision && PickWorld() && g_groundReady && s->floorDrop <= 0.0f) { s->ground = new GroundGrid(); GroundInit(*s->ground, 0, 0, g_groundCell, g_groundHalf); }
+	if (g_worldCollision && PickWorld() && g_groundReady && s->floorDrop <= 0.0f && !(g_x.realCollision && g_realTrusted)) { s->ground = new GroundGrid(); GroundInit(*s->ground, 0, 0, g_groundCell, g_groundHalf); }
 	LARGE_INTEGER c; QueryPerformanceCounter(&c); s->t0 = c; s->last = c; s->phase = 1;
 	s->beginMs = NowMs() - b0;
 	g_active.push_back(s);
@@ -697,8 +719,10 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		s.prev[i * 3] = p[i].x; s.prev[i * 3 + 1] = p[i].y; s.prev[i * 3 + 2] = p[i].z;
 	}
 	const float zero[3] = { 0, 0, 0 };
-	s.world = g_api->nm_world_create();
 	bool meshed = false;
+	{ const float c[3] = { p[0].x, p[0].y, p[0].z }; s.world = RealWorld(s, c, 0); }
+	if (s.world) { meshed = s.meshed = s.real = true; s.gcx = p[0].x; s.gcy = p[0].y; s.gFrom = p[0].z; s.gLast = s.rt; delete s.ground; s.ground = nullptr; }
+	else s.world = g_api->nm_world_create();
 	if (s.ground) {
 		const int total = s.ground->total(), cells = s.ground->count(kCellGround), open = s.ground->count(kCellOpen);
 		std::vector<float> pos; std::vector<uint32_t> tri; GroundResult gr;
@@ -1035,7 +1059,13 @@ static bool Step(Session& s) {
 				Log("observe[%u]: a leg was cut off, going down at once", s.id);
 			}
 			if ((s.frame & 7) == 0) { float c3[3], v3[3]; if (g_api->nm_agent_get_com(s.agent, c3, v3) >= 0) s.peakSpeed = std::max(s.peakSpeed, std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2])); }
-			if (g_x.groundFollow && s.meshed && !s.groundFailed && g_groundReady) {                       // keep the ground under the body as it travels (stairs, slopes)
+			if (g_x.groundFollow && s.real) {                                                             // the game's own collision: gathered again once the body has moved on
+				if ((s.frame & 3) == 0 && s.rt - s.gLast > 0.2f && (std::hypot(s.tr[0] - s.gcx, s.tr[1] - s.gcy) > g_x.realRadius * 0.4f || s.tr[2] < s.gFrom - 2.0f)) {
+					float com[3] = { 0, 0, 0 }, cv[3] = { 0, 0, 0 }; g_api->nm_agent_get_com(s.agent, com, cv);
+					if (NmWorld* w2 = RealWorld(s, s.tr, -cv[2])) { NmWorld* old = s.world; s.world = w2; if (old) g_api->nm_world_destroy(old); s.gcx = s.tr[0]; s.gcy = s.tr[1]; s.gFrom = s.tr[2]; s.gLast = s.rt; s.nGround++; }
+					else { s.real = false; s.gcx = 1e6f; }                                                 // lost it: go on with the sampled ground
+				}
+			} else if (g_x.groundFollow && s.meshed && !s.groundFailed && g_groundReady) {                       // keep the ground under the body as it travels (stairs, slopes)
 				if (s.gnext) { GroundWork(*s.gnext, 100, GroundRayCb, &s); if (s.gnext->done()) FinishGround(s); }
 				else if ((s.frame & 3) == 0 && s.rt - s.gLast > 0.25f) {
 					const float px = s.tr[0], py = s.tr[1], pz = s.tr[2], reach = g_groundHalf * g_groundCell, look = 0.4f;

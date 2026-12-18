@@ -148,12 +148,14 @@ struct Walker {
 		Xf x; const size_t before = out.count(); if (!ReadXf(b + 0xF0, x) || !Shape(shape, x, 0)) st.bad++;
 		if (out.count() > before) st.near_++;
 	}
-	void Island(uint32_t isl) { uint32_t a = 0, n = 0; if (!U32(isl + 0x5C, a) || !U32(isl + 0x60, n) || !n || n > 100000) return; std::vector<uint32_t> e(n); if (Rd(a, e.data(), n * 4u)) for (uint32_t b : e) if (b > 0x10000) Body(b); }
+	void Island(uint32_t isl) { uint32_t a = 0, n = 0; if (!U32(isl + 0x48, a) || !U32(isl + 0x4C, n) || !n || n > 100000) return; std::vector<uint32_t> e(n); if (Rd(a, e.data(), n * 4u)) for (uint32_t b : e) if (b > 0x10000) Body(b); }
 };
 }
 
 bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, const float centre[3], float radius, float up, float down, size_t maxTris, StaticTris& out, StaticStats& st) {
-	uint32_t vt = 0, fixed = 0; if (hk < 0x10000 || !U32(hk, vt) || vt != 0x10C6714 || !U32(hk + 0x20, fixed) || !U32(fixed, vt) || vt != 0x10CCF28) return false;
+	// The game's world is its own subclass, ahkpWorld (0x10C3BC4); hkpWorld itself is 0x10C6714. World +0x20: the island of fixed bodies (hkpSimulationIsland), whose body list is at +0x48 (see 0xD074C0).
+	uint32_t vt = 0, vi = 0, fixed = 0; U32(hk, vt); U32(hk + 0x20, fixed); U32(fixed, vi);
+	if ((vt != 0x10C3BC4 && vt != 0x10C6714) || vi != 0x10CCF28) { char b[80]; snprintf(b, sizeof b, " world vtable %08X, fixed island %08X vtable %08X", vt, fixed, vi); st.unknown = b; return false; }
 	out.pos.clear(); out.tri.clear();
 	Walker w{ out, st, maxTris, root.R, V3{ root.T[0], root.T[1], root.T[2] } * (1 / kUnitsPerHavok), unitToMetres * kUnitsPerHavok / (root.S != 0 ? root.S : 1.0f) };
 	w.qlo = { centre[0] - radius, centre[1] - radius, centre[2] - down }; w.qhi = { centre[0] + radius, centre[1] + radius, centre[2] + up };

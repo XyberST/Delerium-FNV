@@ -34,7 +34,11 @@ std::map<std::string, uint32_t> CollectBones(uint32_t root) {
 	const uint32_t kNiNodeVtbl = 0x109B5AC, kFaceGenVtbl = 0x10660DC;
 	while (!q.empty() && seen < 600) {
 		uint32_t n = q.front(); q.pop_front(); seen++;
-		std::string name; if (NodeName(n, name)) out.emplace(name, n);
+		std::string name; const bool named = NodeName(n, name);
+		// Cutting a limb off makes the game clone that part of the skeleton, bone names included, and hang it on a new "DismemberedLimb.." node near the root (0x8B52A0). Those bones are the loose
+		// limb's: being nearer the root they used to be found first, so a severed head was driven as part of the corpse and stayed stuck to it.
+		if (named && n != root && name.compare(0, 15, "DismemberedLimb") == 0) continue;
+		if (named) out.emplace(name, n);
 		uint32_t vt = 0; if (!Rd32(n, vt)) continue;
 		if (n != root && vt != kNiNodeVtbl && vt != kFaceGenVtbl) continue;        // geometry and other leaf types have no child array
 		uint32_t data = 0; uint16_t end = 0; if (!Rd32(n + 0xA0, data) || !Rd(n + 0xA6, &end, 2) || !data || end > 512) continue;
@@ -51,6 +55,14 @@ bool Wr(uint32_t addr, const void* in, size_t n) {
 	SIZE_T got = 0; return WriteProcessMemory(GetCurrentProcess(), (LPVOID)(uintptr_t)addr, in, n, &got) && got == n;
 }
 #endif
+static bool NodeWorldUnhidden(uint32_t node, WorldXform& w, int depth) {
+	WorldXform l, p; if (depth > 40 || !NodeWorld(node, w)) return false;
+	if (w.S > 0.05f) return true;
+	const uint32_t par = NodeParent(node); if (!par || !NodeLocal(node, l) || !NodeWorldUnhidden(par, p, depth + 1)) return false;
+	for (int r = 0; r < 3; r++) { for (int c = 0; c < 3; c++) w.R[r * 3 + c] = p.R[r * 3] * l.R[c] + p.R[r * 3 + 1] * l.R[3 + c] + p.R[r * 3 + 2] * l.R[6 + c]; w.T[r] = p.T[r] + p.S * (p.R[r * 3] * l.T[0] + p.R[r * 3 + 1] * l.T[1] + p.R[r * 3 + 2] * l.T[2]); }
+	w.S = p.S; return true;
+}
+bool NodeWorldUnhidden(uint32_t node, WorldXform& w) { return NodeWorldUnhidden(node, w, 0); }
 uint32_t NodeParent(uint32_t node) { uint32_t p = 0; return Rd32(node + 0x18, p) ? p : 0; }
 bool NodeLocal(uint32_t node, WorldXform& l) { return Rd(node + 0x34, l.R, 36) && Rd(node + 0x58, l.T, 12) && Rd(node + 0x64, &l.S, 4); }
 bool NodeIsPlainNode(uint32_t node) { uint32_t vt = 0; return Rd32(node, vt) && (vt == 0x109B5AC || vt == 0x10660DC); }

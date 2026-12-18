@@ -14,7 +14,8 @@ struct WorldXform { float R[9]; float T[3]; float S; };
 uint32_t ActorRoot(uint32_t actor);                                   // 0 on failure
 bool NodeName(uint32_t node, std::string& out);
 bool NodeWorld(uint32_t node, WorldXform& w);
-// Breadth-first walk of plain NiNode children (max 600 nodes). Returns name -> node address.
+bool NodeWorldUnhidden(uint32_t node, WorldXform& w);             // the same, but a bone scaled to nothing (cut off) is given the place it would have at normal size
+// Breadth-first walk of plain NiNode children (max 600 nodes), without the copies under severed limbs. Returns name -> node address.
 std::map<std::string, uint32_t> CollectBones(uint32_t root);
 
 // ---- phase 2b additions: node parent/local access, writing, children ----

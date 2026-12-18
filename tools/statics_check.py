@@ -51,7 +51,7 @@ def hull():
     w(s + 0x40, 'IIII', rv, 2, 2, 8); w(s + 0x54, 'III', pl, 6, 6); return s
 def wrap(vt, child, at, n): s = shape(vt, n); w(s + at, 'I', child); return s
 def lst(ch): s = shape(0x10CC3D8, 0x80); w(s + 0x10, 'I', 0x10CC3B8); a = al(16 * len(ch)); [w(a + 16 * i, 'II', c, 1) for i, c in enumerate(ch)]; w(s + 0x18, 'III', a, len(ch), len(ch)); w(s + 0x50, '8I', 0xFFFFFFFF & ~2, *[0xFFFFFFFF] * 7); return s
-hkw = al(0x200); w(hkw, 'I', 0x10C6714); isl = al(0x80); w(isl, 'I', 0x10CCF28); w(hkw + 0x20, 'I', isl); cases = []
+hkw = al(0x200); w(hkw, 'I', 0x10C3BC4); isl = al(0x80); w(isl, 'I', 0x10CCF28); w(hkw + 0x20, 'I', isl); cases = []
 def add(name, s, kind): cases.append((name, s, kind))
 add('packed mesh', wrap(0x10CA330, packed((1, 1, 1)), 0x34, 0x50), 'mesh'); add('packed mesh, scaled', wrap(0x10D0DAC, packed((1.5, 1.5, 1.5)), 0x34, 0x40), 'mesh')
 add('strip mesh', strips(), 'mesh'); add('terrain', field(), 'mesh'); add('box', box(), 'aabb'); add('capsule', capsule(), 'loose'); add('hull', hull(), 'aabb')
@@ -60,7 +60,7 @@ t = wrap(0x10D0E5C, box(), 0x18, 0x30); vec(t + 0x20, (2, 1, -1)); add('convex t
 ents = []; X = []
 for name, s, kind in cases:
     b = al(0x220); c, t = rotm(), (R(-50, 50), R(-50, 50), R(-50, 50)); w(b, 'I', 0x10C7888); w(b + 0x10, 'I', s); w(b + 0x2C, 'I', 1); xf(b + 0xF0, c, t); ents.append(b); X.append((c, t))
-ea = al(4 * len(ents)); w(ea, f'{len(ents)}I', *ents); w(isl + 0x5C, 'III', ea, len(ents), len(ents)); blob = bytes(mem); uc.mem_write(BASE, blob)
+ea = al(4 * len(ents)); w(ea, f'{len(ents)}I', *ents); w(isl + 0x48, 'III', ea, len(ents), len(ents)); blob = bytes(mem); uc.mem_write(BASE, blob)
 tmp = tempfile.mkdtemp(); open(tmp + '/blob', 'wb').write(blob); fails = 0
 K = rd(0x12682C8, 'f')[0]; buf = al(0x200); tb = al(0x40); ab = al(0x20)
 if not 0 < K < 10: uc.mem_write(0x12682C8, struct.pack('<f', 1 / 7)); K = 1 / 7

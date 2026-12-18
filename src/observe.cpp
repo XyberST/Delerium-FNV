@@ -175,7 +175,7 @@ struct Session {
 static std::vector<Session*> g_active; static std::map<uint32_t, DWORD> g_recent, g_recentKnock;
 
 static bool BoneRoot(const Session& s, uint32_t node, V3& pos, Q& rq) {      // metres and rotation in the actor's root frame
-	WorldXform w; if (!NodeWorld(node, w)) return false;
+	WorldXform w; if (!NodeWorldUnhidden(node, w)) return false;                // a cut-off bone is scaled to nothing, which would fold the parts below it into one point
 	V3 d{ w.T[0] - s.rootW.T[0], w.T[1] - s.rootW.T[1], w.T[2] - s.rootW.T[2] };
 	pos = mulMTV(s.rootW.R, d) * ((s.rootW.S != 0 ? 1.0f / s.rootW.S : 1.0f) * kUnit);
 	float RR[9]; mulMTM(s.rootW.R, w.R, RR); normaliseCols(RR); rq = fromMat(RR); return true;
@@ -283,7 +283,7 @@ static NmWorld* RealWorld(Session& s, const float c[3], float fallSpeed) {
 	uint32_t hk = 0; if (!PickWorld() || !Rd(PickWorld() + 8, &hk, 4)) return nullptr;
 	const double t0 = NowMs(); const float down = std::max(8.0f, std::min(fallSpeed, 20.0f));
 	StaticTris t; StaticStats st; static int said = 0;
-	if (!GatherStatics(hk, s.rootW, kUnit, c, g_x.realRadius, 3.0f, down, (size_t)std::max(100, g_x.realMaxTris), t, st)) { if (said++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected, using the sampled ground", s.id, hk); return nullptr; }
+	if (!GatherStatics(hk, s.rootW, kUnit, c, g_x.realRadius, 3.0f, down, (size_t)std::max(100, g_x.realMaxTris), t, st)) { if (said++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected (%s), using the sampled ground", s.id, hk, st.unknown.c_str()); return nullptr; }
 	float facing = 0; const float below = StaticsBelow(t, c, facing);
 	const bool floor = below >= 0 && facing > 0; if (floor) g_realTrusted = true; else if (below >= 0 && below < 1.5f && ++g_realUpsideDown == 4) Log("real collision: floors are the wrong way up, switched off for this run (please send this log)");
 	NmWorld* w = nullptr;
@@ -1250,6 +1250,17 @@ void ObserveTick() {
 	if (!g_enabled) return;
 	const double t0 = NowMs();
 	{ static double last = 0; if (last > 0) { const double d = t0 - last; if (d > 0.1 && d < 1000.0) { const float inst = (float)(1000.0 / d); g_fps = g_fps <= 0 ? inst : g_fps * 0.97f + inst * 0.03f; } } last = t0; }
+	{   // Profile=1: is it Delirium that costs the frames? The frame time while ragdolls run, next to the frame time just before.
+		static double last = 0, before = 0, sum = 0, plug = 0; static unsigned n = 0, peak = 0; static int said = 0; const double d = last > 0 ? t0 - last : 0; last = t0;
+		if (g_x.profile && d > 0.5 && d < 250.0) {
+			if (!g_active.empty()) { sum += d; plug += g_frameMs; n++; peak = std::max(peak, (unsigned)g_active.size()); }
+			else {
+				if (n >= 20 && said++ < 60) Log("perf: %.1f ms a frame (%.0f fps) while up to %u ragdoll(s) ran, %.1f ms (%.0f fps) just before; the plugin itself took %.2f ms a frame", sum / n, 1000.0 * n / sum, peak, before, before > 0 ? 1000.0 / before : 0.0, plug / n);
+				if (n) { sum = plug = 0; n = peak = 0; }
+				before = before <= 0 ? d : before * 0.98 + d * 0.02;
+			}
+		}
+	}
 	PollReloadKey();
 	if (g_x.playerDeath) PlayerWatch();
 	KnockWatch();

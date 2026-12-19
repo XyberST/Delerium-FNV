@@ -6,3 +6,4 @@ typedef void* HANDLE; typedef const void* LPCVOID; typedef void* LPVOID; typedef
 inline HANDLE GetCurrentProcess() { return nullptr; }
 int ReadProcessMemory(HANDLE, LPCVOID, void*, SIZE_T, SIZE_T*);
 int WriteProcessMemory(HANDLE, void*, const void*, SIZE_T, SIZE_T*);
+typedef int32_t LONG;

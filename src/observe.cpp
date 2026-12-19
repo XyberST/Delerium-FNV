@@ -235,23 +235,15 @@ static bool FloorWorks(const Session& s) {
 	for (uint32_t l : L) { bool h = false; float f = 1, n[3] = {}; if (PickCast(d0, d1, 0x011F0000u | l, h, f, n) && h && f < 1.0f && std::fabs(r[2] + 60 - 120 * f - r[2]) <= 40.0f) return true; }
 	return false;
 }
-static bool FindWorkingWorld(const Session& s) {
-	const uint32_t orig = PickWorld(); const float scales[3] = { 1.0f / 7.0f, kUnit, 1.0f };   // FNV's Havok scale is 7 game units per Havok unit (the game's bodies sit at game units / 7)
-	for (float k : scales) { PickSetScale(k); if (FloorWorks(s)) return true; }
-	uint32_t cand[40]; int n = PickCandidates(cand, 40); char d[160];
-	for (int i = 0; i < n && i < 4; i++) { PickDescribe(cand[i], d, sizeof d); Log("ray: candidate %s", d); }
-	for (int i = 0; i < n; i++) for (float k : scales) {
-		PickSetWorld(cand[i]); PickSetScale(k);
-		if (FloorWorks(s)) { PickDescribe(cand[i], d, sizeof d); Log("ray: %s is the world that answers (%s)", d, k == 1.0f ? "raw units" : (k < 0.05f ? "game/70" : "game/7")); PickForceWorld(cand[i]); return true; }
-	}
-	PickSetWorld(orig); PickSetScale(1.0f / 7.0f); Log("ray: %d objects around the found world tried, none answered a ray", n); return false;
-}
 static bool CalibrateRays(const Session& s) {
 	if (!PickWorld()) { Log("ray: no physics world known yet, calibration skipped"); return false; }
 	WorldXform pel; if (!NodeWorld(s.bone[0], pel)) return false;
 	const float* r = s.rootW.T; Log("ray: bhkWorld %08X, root (%.1f %.1f %.1f), pelvis (%.1f %.1f %.1f)", PickWorld(), r[0], r[1], r[2], pel.T[0], pel.T[1], pel.T[2]);
 	static LayerRes res[64]; for (auto& x : res) x = LayerRes();
-	if (!FindWorkingWorld(s)) return false;
+	if (!FloorWorks(s)) {                                                                    // the world comes from the game and is checked, so no answer means no floor under the feet (in the air, on a ledge)
+		if (g_groundAuto && !g_groundReady) { g_groundFilter = 0x011F0025u; g_groundReady = true; }
+		Log("ray: no floor right under the feet (in the air or on a ledge): using the default ground layer 25 for now, calibration is tried again on a later kill"); return false;
+	}
 	int fh = RunLayers(s, std::fabs(PickScale() - 1.0f) < 1e-6f ? "raw units" : (PickScale() < 0.05f ? "game/70" : "game/7"), res); (void)fh;
 	Log("ray: world %08X, ray ends in %s", PickWorld(), std::fabs(PickScale() - 1.0f) < 1e-6f ? "raw game units" : (PickScale() < 0.05f ? "game units / 70" : "Havok units (game units / 7)"));
 	if (g_groundAuto) {                                                                      // prefer a layer that finds the floor under the feet but not the corpse itself

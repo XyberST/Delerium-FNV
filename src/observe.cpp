@@ -167,7 +167,7 @@ struct Session {
 	std::map<uint32_t, V3> wrote;                               // game-world bone translation we last wrote
 	std::vector<uint32_t> cos; LONG wakeSeen = 0;
 	float balanceT = 0, balanceFor = 0; bool relaxed = false;
-	float simTime = 0, simAcc = 0, calmT = 0, rt = 0, floorDrop = 0; int kind = 0;             // simulated seconds; step accumulator; calm time; reaction clock; metres to the floor if airborne; 0 normal 1 burn 2 shock 3 thrown 4 fall
+	float realFast = 99, simTime = 0, simAcc = 0, calmT = 0, rt = 0, floorDrop = 0; int kind = 0;             // simulated seconds; step accumulator; calm time; reaction clock; metres to the floor if airborne; 0 normal 1 burn 2 shock 3 thrown 4 fall
 	bool nodeBurn = false, nodeShock = false; int dotCount = 0; float lastFastest = 0;
 	std::vector<ScriptMsg> smsgs;                                // messages from reaction scripts this session uses (timeline value = index)
 	struct TA { float t; int a; float v; }; std::vector<TA> tl; size_t tlNext = 0;               // scripted reactions: (time, action, value)
@@ -566,6 +566,16 @@ static void LogBodies(const Session& s) {                        // what the gam
 		Log("body: %-18s shape %08X radius %.3f m, (%.2f %.2f %.2f) (%.2f %.2f %.2f), mass %.1f | Delirium's: radius %.3f m, half length %.3f m, mass %.1f", g_rig.part[i].ref.c_str(), vt, rad * 0.1f, a[0], a[1], a[2], b[0], b[1], b[2], im > 0 ? 1.0f / im : 0.0f, er, eh, m);
 	}
 }
+// Puts Delirium's body somewhere else. The engine keeps the contacts it had and pulls the body straight back to them, whole metres in one step, so they are dropped first: far away, with nothing around.
+static void Relocate(Session& s, float* st) {
+	static NmWorld* nowhere = nullptr; if (!nowhere) nowhere = g_api->nm_world_create();
+	if (nowhere) {
+		float far_[21 * 13]; memcpy(far_, st, sizeof far_); for (int i = 0; i < 21; i++) { far_[i * 13 + 2] += 500.0f; for (int k = 7; k < 13; k++) far_[i * 13 + k] = 0; }
+		g_api->nm_agent_set_part_states(s.agent, far_, 21); g_api->nm_agent_step(s.agent, nowhere, 1.0f / 240.0f);
+		g_api->nm_agent_set_part_states(s.agent, st, 21); g_api->nm_agent_step(s.agent, nowhere, 1.0f / 240.0f);
+	}
+	g_api->nm_agent_set_part_states(s.agent, st, 21);
+}
 static void CoupleBodies(Session& s, float dt, float stepped) {
 	V3 p[21]; Q q[21]; if (!CapturePose(s, p, q)) return;
 	const float S = s.rootW.S != 0 ? s.rootW.S : 1.0f, toM = 7.0f * kUnit / S;                          // Havok units -> metres in the root frame
@@ -585,6 +595,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? DramaPush(g_x.drama) : 1.0f;
 	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm;
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
+	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		const V3 l = mulMV(s.rootW.R, real[i].v + cross(real[i].w, arm[i])) * (1.0f / toM), w = mulMV(s.rootW.R, real[i].w); const float lv[3] = { l.x, l.y, l.z }, av[3] = { w.x, w.y, w.z }; if (GameSetBodyVelocity(body[i], lv, av)) n++;
@@ -592,7 +603,8 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	if (stepped > 0 && !first) {
 		float st[21 * 13]; bool ok = true;
 		for (int i = 0; i < 21; i++) { const CouplePart& a = sim[i]; float* o = st + i * 13; const float v[13] = { a.p.x, a.p.y, a.p.z, a.q.x, a.q.y, a.q.z, a.q.w, a.v.x, a.v.y, a.v.z, a.w.x, a.w.y, a.w.z }; memcpy(o, v, sizeof v); for (float f : v) ok = ok && std::isfinite(f); }
-		if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
+		if (ok && s.couple.moved != moved0) { Relocate(s, st); s.resyncs++; static int said = 0; if (said++ < 30) Log("observe[%u]: the two bodies are %.0f units apart (worst part %d, %.0f units) after %.1f s, the simulation goes on from the game's: pelvis z %.2f, the simulation's was %.2f", s.id, err * S / kUnit, wp, worst * S / kUnit, s.simTime, p[0].z, s.tr[2]); }
+		else if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
 	}
 	s.nWritten = n; s.driveErr = err * S / kUnit; s.driveMaxErr = worst * S / kUnit; s.driveWorstPart = wp; if (s.firstErr < 0) s.firstErr = s.driveErr;
 }
@@ -774,7 +786,19 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	if (s.verbose) Log("observe[%u]: start speeds from %s (%d bodies)", s.id, spun[0] ? "the game's bodies" : "the bones", nb);
 	for (int i = 0; i < 21; i++) vMean = vMean + rv[i] * (1.0f / 21.0f);
-	{ const float lim = 12.0f; for (int i = 0; i < 21; i++) { const V3 d = rv[i] - vMean; const float l = len(d); if (l > lim) rv[i] = vMean + d * (lim / l); rv[i] = rv[i] * g_velScale; } vMean = vMean * g_velScale; }
+	const bool blast = (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
+	if (!s.knock) {                                                                            // a bullet pushes a body over, it does not send it spinning through the air
+		V3 c{ 0, 0, 0 }, L{ 0, 0, 0 }, mv{ 0, 0, 0 }; float M = 0, I = 0, pm[21];
+		for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + rv[i] * pm[i]; }
+		c = c * (1.0f / M); mv = mv * (1.0f / M);
+		for (int i = 0; i < 21; i++) { const V3 r = p[i] - c; L = L + cross(r, rv[i] - mv) * pm[i]; I += pm[i] * dot(r, r); }
+		const V3 w = L * (1.5f / std::max(0.1f, I)); const float wl = len(w), wm = g_x.maxSpin * (blast ? 2.0f : 1.0f), ml = len(mv), mm = blast ? 1e9f : g_x.bulletMaxSpeed;
+		const V3 cut = wm > 0 && wl > wm ? w * (1.0f - wm / wl) : V3{ 0, 0, 0 }, off = mm > 0 && ml > mm ? mv * (1.0f - mm / ml) : V3{ 0, 0, 0 };
+		for (int i = 0; i < 21; i++) { rv[i] = rv[i] - cross(cut, p[i] - c) - off; wv[i] = wv[i] - cut; }
+		vMean = vMean - off; { V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) m = m + rv[i] * (1.0f / 21.0f); vMean = m; }
+		if (s.verbose) Log("observe[%u]: the game left it moving at %.1f m/s and turning at %.1f rad/s%s%s", s.id, ml, wl, len(off) > 0 ? ", slowed down" : "", len(cut) > 0 ? ", turning held back" : "");
+	}
+	{ const float lim = blast ? 12.0f : 6.0f; for (int i = 0; i < 21; i++) { const V3 d = rv[i] - vMean; const float l = len(d); if (l > lim) rv[i] = vMean + d * (lim / l); rv[i] = rv[i] * g_velScale; } vMean = vMean * g_velScale; }
 	int hitPart = 10; V3 hitDir{ 0, 0, 0 }; bool located = false;                              // the kill impulse lands on the part that was hit, so that part moves most relative to the rest
 	if (g_hitLoc) { float best = 0; for (int i = 0; i < 21; i++) { V3 d = rv[i] - vMean; float l = len(d); if (l > best) { best = l; hitPart = i; hitDir = d; } } located = best >= g_hitMin; if (!located) { hitPart = 10; hitDir = { 0, 0, 0 }; } }
 	const float chestSpeed = len(rv[10]);
@@ -800,8 +824,9 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		auto pit = g_pos.find(s.actor);
 		if (pit != g_pos.end() && GetTickCount() - pit->second.vt < 1500) {
 			const V3 mr = mulMTV(s.rootW.R, V3{ pit->second.vx, pit->second.vy, 0.0f });
-			const V3 d{ mr.x - vMean.x, mr.y - vMean.y, 0.0f };
-			if (d.x * mr.x + d.y * mr.y > 0.0f && len(mr) > 0.3f) {
+			const float ml = len(mr), along = ml > 0.01f ? (vMean.x * mr.x + vMean.y * mr.y) / ml : 0.0f;                 // a kick the other way is the bullet's, not lost speed
+			const V3 d = ml > 0.01f ? mr * (std::min(ml, std::max(0.0f, ml - along)) / ml) : V3{ 0, 0, 0 };
+			if (ml > 0.3f && len(d) > 0.05f) {
 				for (int i = 0; i < 21; i++) rv[i] = rv[i] + d * g_x.momentum;
 				vMean = vMean + d * g_x.momentum;
 				if (s.verbose) Log("observe[%u]: it was running at %.1f m/s: that speed is carried into the ragdoll (+%.1f m/s on top of what the game kept)", s.id, len(mr), len(d) * g_x.momentum);
@@ -818,7 +843,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		Q dq = mul(q[i], conj(s.q0[i])); if (dq.w < 0) dq = { -dq.x, -dq.y, -dq.z, -dq.w };
 		float w = std::min(1.0f, dq.w), ang = 2 * std::acos(w), sn = std::sqrt(std::max(0.0f, 1 - w * w));
 		V3 av = sn > 1e-5f ? V3{ dq.x / sn, dq.y / sn, dq.z / sn } * (ang * vs * imp / dt) : V3{ 0, 0, 0 };
-		if (spun[i]) av = wv[i] * (vs * imp); { const float al = len(av); if (al > 25.0f) av = av * (25.0f / al); }
+		if (spun[i]) av = wv[i] * (vs * imp); { const float al = len(av); const float am = blast ? 25.0f : 12.0f; if (al > am) av = av * (am / al); }
 		float* o = st + i * 13; o[0] = p[i].x; o[1] = p[i].y; o[2] = p[i].z; o[3] = q[i].x; o[4] = q[i].y; o[5] = q[i].z; o[6] = q[i].w;
 		o[7] = vel[i].x; o[8] = vel[i].y; o[9] = vel[i].z; o[10] = av.x; o[11] = av.y; o[12] = av.z;
 		float* t = zp + i * 7; t[0] = p[i].x; t[1] = p[i].y; t[2] = p[i].z; t[3] = q[i].x; t[4] = q[i].y; t[5] = q[i].z; t[6] = q[i].w;
@@ -1065,7 +1090,7 @@ static void ResyncAgent(Session& s) {
 		float* o = st + i * 13; o[0] = p[i].x; o[1] = p[i].y; o[2] = p[i].z; o[3] = q[i].x; o[4] = q[i].y; o[5] = q[i].z; o[6] = q[i].w;
 		for (int k = 0; k < 3; k++) { o[7 + k] = v[k] * g_x.resyncKeep; o[10 + k] = w[k] * g_x.resyncKeep; }
 	}
-	g_api->nm_agent_set_part_states(s.agent, st, 21);
+	Relocate(s, st);
 }
 // Ground following: a fresh mesh around the body, sampled a few rays a frame, then swapped in for the world (the engine's world is just the collision data passed to each step).
 static void FinishGround(Session& s) {
@@ -1216,7 +1241,7 @@ static bool Step(Session& s) {
 		if (stepNow) { fastest = 0;
 		for (int i = 0; i < 21; i++) { V3 np{ s.tr[i * 7], s.tr[i * 7 + 1], s.tr[i * 7 + 2] }, op{ s.prev[i * 3], s.prev[i * 3 + 1], s.prev[i * 3 + 2] }; fastest = std::max(fastest, len(np - op) / sdt); s.prev[i * 3] = np.x; s.prev[i * 3 + 1] = np.y; s.prev[i * 3 + 2] = np.z; }
 		const bool down = (g_api->nm_agent_has_fallen(s.agent) != 0 || g_api->nm_agent_is_settled(s.agent) != 0) && (!s.balancing || s.relaxed);   // a body that is still balancing (and has not run out of strength) is not at rest, however still it stands
-		if (s.simTime >= g_x.restMinSeconds && fastest < g_restSpeed && down && s.tlNext >= s.tl.size()) s.calmT += sdt; else s.calmT = 0;
+		if (s.simTime >= g_x.restMinSeconds && (fastest < g_restSpeed || (s.coupled && s.realFast < 0.4f)) && down && s.tlNext >= s.tl.size()) s.calmT += sdt; else s.calmT = 0;
 		s.errSum += s.driveErr; s.errN++; s.errTop = std::max(s.errTop, s.driveErr);   // calm, fallen, and no flailing still scripted
 		s.lastFastest = fastest; }
 		if (s.verbose && (s.frame == 1 || s.frame % 60 == 0))

@@ -93,6 +93,11 @@ class Run:
         cfg=s.p.get('cfg'); s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
         b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float),b[:,10:13].astype(float))
         if back: L.nm_agent_set_part_states(s.a,A,21)
+        m=CP.cb_moved(s.cb)
+        if back and m!=getattr(s,'moved',0):      # put somewhere else: the engine keeps its old contacts and would pull it straight back, so they are dropped first (far away, nothing around)
+            s.moved=m; s.void=getattr(s,'void',None) or P(L.nm_world_create()); U=np.array(A).reshape(21,13); Z=U.copy(); Z[:,2]+=500; Z[:,7:]=0
+            for z in (Z,U): L.nm_agent_set_part_states(s.a,fa(z),21); L.nm_agent_step(s.a,s.void,f(1/240))
+            L.nm_agent_set_part_states(s.a,A,21)
     def old(s,dt):
         L.nm_agent_step(s.a,s.w,f(dt)); X,QQ,_,_=s.agent(); x,Q,v,w=s.st()
         jt=X+rv(QQ,np.array(s.la)); jn=x+rv(Q,np.array(s.la)); e=jt-jn; l=np.linalg.norm(e,axis=1); soft=max(.2,.857/s.err) if s.err>.857 else 1

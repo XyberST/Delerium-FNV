@@ -69,7 +69,7 @@ struct ExtraCfg {
 	bool resync = true; float resyncMean = 25.0f, resyncMax = 60.0f, resyncGap = 0.25f, resyncKeep = 0.75f; int resyncGiveUp = 14;   // when the game's bodies are held back (a wall), the simulation is moved to where they really are
 	bool realCollision = true; float realRadius = 5.0f; int realMaxTris = 20000;   // read the game's own collision (walls, stairs, railings, terrain) around the body instead of sampling the floor with rays
 	bool groundFollow = true; float groundFollowDist = 0.45f;   // the ground mesh is rebuilt around the body as it moves (stairs, slopes)
-	float impulsePlayer = 1.0f, maxLaunchSpeed = 35.0f, blastSpeed = 14.0f;   // the player's own kill impulse multiplier; no body part leaves faster than this (m/s); without weapon data a kill faster than blastSpeed counts as a blast
+	float impulsePlayer = 1.0f, maxLaunchSpeed = 35.0f, blastSpeed = 14.0f, bulletMaxSpeed = 6.0f, maxSpin = 4.0f;   // the player's own kill impulse multiplier; no body part leaves faster than this (m/s); without weapon data a kill faster than blastSpeed counts as a blast
 	bool deathFallback = true, playerDeathCam = true;   // actors that die without a damage event (console kill, script, poison) start from the life state; a first-person player death switches to the third-person camera
 	float resyncMin = 12.0f;                     // the worst-body test of the resync only counts when the mean error is at least this
 	float explosionForce = 3.0f, explosionForceAngular = 1.0f, projectileForce = 1.0f, bodyBuoyancy = 1.0f, limbBuoyancy = 1.0f, grabStrength = 1.0f;   // multipliers on the game's own settings (explosion force linear/angular, impulse of a bullet on a body, water buoyancy of body/limbs, grab strength)

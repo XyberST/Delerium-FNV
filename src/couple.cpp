@@ -19,7 +19,8 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 	b.strength += (k - b.strength) * std::min(1.0f, dt / 0.6f);
 	if (b.known && c.give < 1.0f) { float knock = 0; V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) if (has[i]) m = m + (real[i].v - b.expect[i]) * (1.0f / n); knock = std::sqrt(m.x * m.x + m.y * m.y);   // sideways only: landing is not a wall
 		if (knock > 0.5f) b.strength = std::min(b.strength, c.give); }
-	k = b.strength;
+	const float mean = sum / n;
+	k = b.strength; if (c.lost > 0) k *= std::min(1.0f, std::max(0.0f, (c.lost - mean) / (c.lost * 0.4f)));      // Delirium is somewhere the body cannot go (or the other way round): do not drag it there
 	const bool pull = back > 0 && !first; const float f = pull ? 1.0f - std::exp(-back / std::max(0.02f, c.back)) : 0.0f; V3 gv[21], gw[21];
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		CouplePart& o = real[i]; const CouplePart& s = sim[i]; const V3 v0 = o.v, w0 = o.w;
@@ -33,7 +34,14 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 			sim[i].v = s.v + (v0 - s.v) * f; sim[i].w = s.w + (w0 - s.w) * (f * c.backTurn);
 		}
 	}
-	if (pull) {
+	b.apart = c.lost > 0 && mean > c.lost ? b.apart + dt : 0.0f;
+	if (pull && b.apart > 0.05f) {                                  // lost: it goes on from the real body, at the real body's speed
+		for (int i = 0; i < 21; i++) {
+			int k1 = i; if (!has[i]) { float bd = 1e9f; for (int j = 0; j < 21; j++) if (has[j]) { const float d = len(real[j].p - real[i].p); if (d < bd) { bd = d; k1 = j; } } }
+			sim[i].p = real[i].p; sim[i].q = real[i].q; sim[i].w = real[k1].w; sim[i].v = real[k1].v + cross(real[k1].w, real[i].p - real[k1].p);
+		}
+		b.apart = 0; b.moved++;
+	} else if (pull) {
 		for (int i = 0; i < 21; i++) if (!has[i]) {                // parts the game has no body for (the pelvis among them) go along with their neighbours
 			V3 tr{ 0, 0, 0 }, tv{ 0, 0, 0 }, tw{ 0, 0, 0 }; int m = 0;
 			for (int j = 0; j < 21; j++) if (has[j] && (b.parent[j] == i || b.parent[i] == j)) { tr = tr + r[j]; tv = tv + gv[j]; tw = tw + gw[j]; m++; }

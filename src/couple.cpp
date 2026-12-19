@@ -20,18 +20,31 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 	if (b.known && c.give < 1.0f) { float knock = 0; V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) if (has[i]) m = m + (real[i].v - b.expect[i]) * (1.0f / n); knock = std::sqrt(m.x * m.x + m.y * m.y);   // sideways only: landing is not a wall
 		if (knock > 0.5f) b.strength = std::min(b.strength, c.give); }
 	k = b.strength;
+	const bool pull = back > 0 && !first; const float f = pull ? 1.0f - std::exp(-back / std::max(0.02f, c.back)) : 0.0f; V3 gv[21], gw[21];
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		CouplePart& o = real[i]; const CouplePart& s = sim[i]; const V3 v0 = o.v, w0 = o.w;
 		const V3 dv = s.v + Cap(e[i] * (1.0f / std::max(0.02f, c.tau)), c.close) - v0, dw = s.w + Cap(r[i] * (1.0f / std::max(0.02f, c.tauAngular)), c.closeAngular) - w0;
 		if (first) { o.v = v0 + dv; o.w = w0 + dw; }
 		else { o.v = v0 + Cap(dv, c.push * dt * k) - gravity * (dt * k); o.w = w0 + Cap(dw, c.pushAngular * dt * k); }   // the muscles carry the weight the game is about to add
-		if (back > 0 && !first) {                     // and Delirium comes back to the real body (its speed before this push)
-			const float f = 1.0f - std::exp(-back / std::max(0.02f, c.back)), l = len(e[i]), far = l > c.slack ? (l - c.slack) / l : 0.0f;
+		gv[i] = v0 - s.v; gw[i] = w0 - s.w;
+		if (pull) {                     // and Delirium comes back to the real body (its speed before this push)
+			const float l = len(e[i]), far = l > c.slack ? (l - c.slack) / l : 0.0f;
 			sim[i].p = s.p - e[i] * (f * far); sim[i].q = Turned(s.q, r[i] * (-f * c.backTurn));
 			sim[i].v = s.v + (v0 - s.v) * f; sim[i].w = s.w + (w0 - s.w) * (f * c.backTurn);
 		}
 	}
-	if (back > 0 && !first) for (int i = 0; i < 21; i++) { const int p = b.parent[i]; if (p >= 0 && p < i) sim[i].p = sim[p].p + rot(sim[p].q, b.toParentJoint[i]) - rot(sim[i].q, b.toJoint[i]); }   // its joints stay together
+	if (pull) {
+		for (int i = 0; i < 21; i++) if (!has[i]) {                // parts the game has no body for (the pelvis among them) go along with their neighbours
+			V3 tr{ 0, 0, 0 }, tv{ 0, 0, 0 }, tw{ 0, 0, 0 }; int m = 0;
+			for (int j = 0; j < 21; j++) if (has[j] && (b.parent[j] == i || b.parent[i] == j)) { tr = tr + r[j]; tv = tv + gv[j]; tw = tw + gw[j]; m++; }
+			if (!m) continue; const float k1 = f / m;
+			sim[i].q = Turned(sim[i].q, tr * (-k1 * c.backTurn)); sim[i].v = sim[i].v + tv * k1; sim[i].w = sim[i].w + tw * (k1 * c.backTurn);
+		}
+		V3 want[21], off{ 0, 0, 0 }; for (int i = 0; i < 21; i++) want[i] = sim[i].p;
+		for (int i = 0; i < 21; i++) { const int p = b.parent[i]; if (p >= 0 && p < i) sim[i].p = sim[p].p + rot(sim[p].q, b.toParentJoint[i]) - rot(sim[i].q, b.toJoint[i]); }   // its joints stay together
+		for (int i = 0; i < 21; i++) if (has[i]) off = off + (want[i] - sim[i].p) * (1.0f / n);
+		for (int i = 0; i < 21; i++) sim[i].p = sim[i].p + off;     // the chain hangs off the pelvis, which may have no body: the whole of it is put where the real bodies are
+	}
 	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;
 	b.known = true; return sum / n;
 }

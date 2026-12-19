@@ -116,6 +116,7 @@ S={'stand+collapse':dict(wall=0,v=(0,.5,0),dir=(0,1,0),health=120,bal=1.5),
    'stumble at wall':dict(wall=1,v=(2.5,0,0),dir=(1,0,0),health=120,bal=1.5)}
 SB={k+' blind':dict(v,blind=1) for k,v in S.items() if k!='stumble at wall'}
 if __name__=='__main__':
+    CP.cb_mask(0x1FFFFF & ~(1<<0|1<<9|1<<13|1<<17))   # the game has no body for the pelvis, the clavicles and one spine part
     bad=0
     for k,sc in list(S.items())+list(SB.items()):
         for m in ('none','old','new'):

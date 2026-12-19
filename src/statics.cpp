@@ -168,11 +168,11 @@ bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, cons
 		uint32_t a = 0, n = 0; if (!U32(hk + list, a) || !U32(hk + list + 4, n) || !n || n > 20000) continue;
 		std::vector<uint32_t> is(n); if (Rd(a, is.data(), n * 4u)) for (uint32_t i : is) if (i > 0x10000) w.Island(i);
 	}
-	// The game's meshes stop a body from both sides, Delirium's triangles only from the front: what lies face down under the body gets a face up as well.
+	// The game's meshes stop a body from both sides, Delirium's triangles only from the front: what lies face down under the body is turned over (a second copy would push it from both sides at once).
 	for (size_t i = 0, n = out.tri.size(); i < n; i += 3) {
 		V3 v[3]; for (int k = 0; k < 3; k++) { const float* p = &out.pos[out.tri[i + k] * 3]; v[k] = { p[0], p[1], p[2] }; }
 		const V3 m = (v[0] + v[1] + v[2]) * (1.0f / 3), nr = cross(v[1] - v[0], v[2] - v[0]); if (nr.z > -0.5f * len(nr) || m.z > centre[2] || std::fabs(m.x - centre[0]) > 3.0f || std::fabs(m.y - centre[1]) > 3.0f) continue;
-		const uint32_t a = out.tri[i], b = out.tri[i + 1], c = out.tri[i + 2]; out.tri.push_back(a); out.tri.push_back(c); out.tri.push_back(b); st.flipped++;
+		std::swap(out.tri[i + 1], out.tri[i + 2]); st.flipped++;
 	}
 	return true;
 }

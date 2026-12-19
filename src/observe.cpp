@@ -64,6 +64,7 @@ void ObserveInit(EngineApi* api, void* fit, const char* dir) {
 
 // ---- death detection (runs inside the probe thunks: tiny and lock-free) ----
 static volatile LONG g_dmgActor[64], g_dmgTick[64], g_dmgN, g_dmgAtk[64];
+static std::map<uint32_t, DWORD> g_deadSince;    // when an actor was first seen dead (forgotten when it is seen alive): shooting a limb off an old corpse makes the same calls as a kill
 static std::map<uint32_t, DWORD> g_dyingSince;   // actors seen going from alive to dying or dead, waiting for their kill burst
 static std::map<uint32_t, DWORD> g_refusedLarge; static float g_lodScale = 1.0f; static double g_frameMs = 0;
 // Where the attacker of the latest hit on this actor stands (third argument of the damage slot), checked to be a real actor before it is believed.
@@ -337,6 +338,13 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	if (down && !g_x.unconscious) return;
 	{ uint32_t plx = 0; if (down && Rd(0x011DEA3C, &plx, 4) && plx == actor) return; }                       // the player going down is left to the game
 	if (uncon) { knock = true; knockState = 3; }
+	uint32_t plr = 0; Rd(0x011DEA3C, &plr, 4);
+	if (ls0 == 0) g_deadSince.erase(actor);
+	if (!knock && (ls0 == 1 || ls0 == 2) && actor != plr) {
+		auto ds = g_deadSince.find(actor);
+		if (ds == g_deadSince.end()) { g_deadSince[actor] = now; if (ls0 == 2 && !needDyn && !g_dyingSince.count(actor)) return; }      // dying right now, or (dead, and nobody saw it alive) an old corpse
+		else if (now - ds->second > 2000) { static int said = 0; if (said++ < 12) Log("observe: actor %08X has been dead for %.0f s (a limb shot off, or the corpse hit): not a new death", actor, (now - ds->second) / 1000.0f); return; }
+	}
 	std::map<uint32_t, DWORD>& rmap = knock ? g_recentKnock : g_recent;
 	{ uint32_t avt = 0; Rd(actor, &avt, 4); if (avt == 0x10870AC && !g_x.creatures) return; auto rf = g_refusedLarge.find(actor); if (rf != g_refusedLarge.end() && now - rf->second < 60000) return; }
 	auto rc = rmap.find(actor); if (rc != rmap.end() && now - rc->second < (knock ? 3000u : 90000u)) return;         // dying then dead fire two bursts
@@ -749,7 +757,24 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (g_requireDead && !s.knock && ls != 1 && ls != 2) { if (s.verbose) Log("observe[%u]: not dying or dead, leaving it to the game", s.id); return false; }
 	float st[21 * 13], zp[21 * 7]; V3 vel[21];
 	V3 rv[21], vMean{ 0, 0, 0 };                                                              // the motion the game's own ragdoll gave each part in its first frames
-	for (int i = 0; i < 21; i++) { rv[i] = (p[i] - s.p0[i]) * (g_velScale / dt); vMean = vMean + rv[i] * (1.0f / 21.0f); }
+	V3 wv[21]; bool spun[21] = {}; int nb = 0; float bodySum = 0;
+	for (int i = 0; i < 21; i++) { rv[i] = (p[i] - s.p0[i]) * (1.0f / dt); wv[i] = { 0, 0, 0 }; }
+	if (g_driveBodies) {                                                                       // the speeds the game's bodies really have: the bones jump when the ragdoll takes over from the animation, which read as a hand kicked at 76 m/s
+		const float S = s.rootW.S != 0 ? s.rootW.S : 1.0f, toM = 7.0f * kUnit / S; const V3 T{ s.rootW.T[0] / 7.0f, s.rootW.T[1] / 7.0f, s.rootW.T[2] / 7.0f };
+		V3 bc[21], bv[21], bw[21]; bool bh[21] = {};
+		for (auto& kv : s.rotPart) {
+			uint32_t co = 0, vt = 0, body = 0; float c3[3], l3[3], a3[3]; const int i = kv.second;
+			if ((s.hiddenMask & (1u << i)) || !Rd(kv.first + 0x1C, &co, 4) || !co || !Rd(co, &vt, 4) || vt != 0x10C53DC || !Rd(co + 0x10, &body, 4) || !GameBodyOk(body) || !GameGetBodyMotion(body, c3, l3, a3)) continue;
+			bh[i] = true; nb++; bc[i] = mulMTV(s.rootW.R, V3{ c3[0], c3[1], c3[2] } - T) * toM; bv[i] = mulMTV(s.rootW.R, V3{ l3[0], l3[1], l3[2] }) * toM; bw[i] = mulMTV(s.rootW.R, V3{ a3[0], a3[1], a3[2] }); bodySum += len(bv[i]);
+		}
+		if (nb >= 8 && bodySum > 0.02f * nb) for (int i = 0; i < 21; i++) {
+			int k = -1; float bd = 1e9f; if (bh[i]) k = i; else for (int j = 0; j < 21; j++) if (bh[j]) { const float d = len(bc[j] - p[i]); if (d < bd) { bd = d; k = j; } }     // no body of its own: it moves with the nearest one
+			rv[i] = bv[k] + cross(bw[k], p[i] - bc[k]); wv[i] = bw[k]; spun[i] = true;
+		}
+	}
+	if (s.verbose) Log("observe[%u]: start speeds from %s (%d bodies)", s.id, spun[0] ? "the game's bodies" : "the bones", nb);
+	for (int i = 0; i < 21; i++) vMean = vMean + rv[i] * (1.0f / 21.0f);
+	{ const float lim = 12.0f; for (int i = 0; i < 21; i++) { const V3 d = rv[i] - vMean; const float l = len(d); if (l > lim) rv[i] = vMean + d * (lim / l); rv[i] = rv[i] * g_velScale; } vMean = vMean * g_velScale; }
 	int hitPart = 10; V3 hitDir{ 0, 0, 0 }; bool located = false;                              // the kill impulse lands on the part that was hit, so that part moves most relative to the rest
 	if (g_hitLoc) { float best = 0; for (int i = 0; i < 21; i++) { V3 d = rv[i] - vMean; float l = len(d); if (l > best) { best = l; hitPart = i; hitDir = d; } } located = best >= g_hitMin; if (!located) { hitPart = 10; hitDir = { 0, 0, 0 }; } }
 	const float chestSpeed = len(rv[10]);
@@ -778,6 +803,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			const V3 d{ mr.x - vMean.x, mr.y - vMean.y, 0.0f };
 			if (d.x * mr.x + d.y * mr.y > 0.0f && len(mr) > 0.3f) {
 				for (int i = 0; i < 21; i++) rv[i] = rv[i] + d * g_x.momentum;
+				vMean = vMean + d * g_x.momentum;
 				if (s.verbose) Log("observe[%u]: it was running at %.1f m/s: that speed is carried into the ragdoll (+%.1f m/s on top of what the game kept)", s.id, len(mr), len(d) * g_x.momentum);
 			}
 		}
@@ -785,11 +811,14 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
 	const bool willBalance = headless || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f);
 	const float bf = willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
+	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
+	if (willBalance && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
 	for (int i = 0; i < 21; i++) {
-		vel[i] = rv[i] * (bf * imp); { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
+		vel[i] = rv[i] * (bf * imp) + slow; { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
 		Q dq = mul(q[i], conj(s.q0[i])); if (dq.w < 0) dq = { -dq.x, -dq.y, -dq.z, -dq.w };
 		float w = std::min(1.0f, dq.w), ang = 2 * std::acos(w), sn = std::sqrt(std::max(0.0f, 1 - w * w));
 		V3 av = sn > 1e-5f ? V3{ dq.x / sn, dq.y / sn, dq.z / sn } * (ang * vs * imp / dt) : V3{ 0, 0, 0 };
+		if (spun[i]) av = wv[i] * (vs * imp); { const float al = len(av); if (al > 25.0f) av = av * (25.0f / al); }
 		float* o = st + i * 13; o[0] = p[i].x; o[1] = p[i].y; o[2] = p[i].z; o[3] = q[i].x; o[4] = q[i].y; o[5] = q[i].z; o[6] = q[i].w;
 		o[7] = vel[i].x; o[8] = vel[i].y; o[9] = vel[i].z; o[10] = av.x; o[11] = av.y; o[12] = av.z;
 		float* t = zp + i * 7; t[0] = p[i].x; t[1] = p[i].y; t[2] = p[i].z; t[3] = q[i].x; t[4] = q[i].y; t[5] = q[i].z; t[6] = q[i].w;
@@ -1216,7 +1245,7 @@ static bool Step(Session& s) {
 }
 
 void ObserveReset() {
-	g_pos.clear(); g_gsDirty = true; g_dyingSince.clear(); g_recentKnock.clear(); g_refusedLarge.clear();                                          // save load, new game, exit to menu: every actor pointer we hold becomes invalid
+	g_pos.clear(); g_gsDirty = true; g_dyingSince.clear(); g_deadSince.clear(); g_recentKnock.clear(); g_refusedLarge.clear();                                          // save load, new game, exit to menu: every actor pointer we hold becomes invalid
 	for (Session* s : g_active) { Free(s); delete s; }
 	if (!g_active.empty()) Log("observe: game state changed, released %u sessions", (unsigned)g_active.size());
 	g_active.clear(); g_recent.clear(); g_qr = g_qw; g_lastQ = 0; g_lastDmgActor = 0;
@@ -1254,6 +1283,7 @@ static int ProcessActors(uint32_t* out, int cap) {
 static void KnockCheck(uint32_t a, std::map<uint32_t, uint32_t>& lastLs) {
 	uint32_t vt = 0, ls = 0xFFFF, pr = 0;
 	if (!Rd(a, &vt, 4) || (vt != 0x1086A6C && vt != 0x10870AC) || !Rd(a + 0x108, &ls, 4)) return;
+	if (ls == 0) g_deadSince.erase(a); else if ((ls == 1 || ls == 2) && !g_deadSince.count(a)) { if (g_deadSince.size() > 2000) g_deadSince.clear(); g_deadSince[a] = GetTickCount(); }
 	auto it = lastLs.find(a); const uint32_t prev = it == lastLs.end() ? 0xFFFE : it->second; lastLs[a] = ls;
 	if (g_x.deathFallback && (ls == 1 || ls == 2) && prev == 0) g_dyingSince[a] = GetTickCount();
 	if (ls == 0) SamplePos(a, GetTickCount());

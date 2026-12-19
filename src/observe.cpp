@@ -10,6 +10,7 @@
 #include "pick.h"
 #include "ground.h"
 #include "statics.h"
+#include "couple.h"
 #include "log.h"
 #include "script.h"
 #include <windows.h>
@@ -141,6 +142,7 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 
 // ---- sessions ----
 struct Session {
+	double errSum = 0; unsigned errN = 0; float errTop = 0;         // how far the two bodies were apart, for the summary
 	double stageMs[3] = { 0, 0, 0 };                              // start-up timings
 	float lastHitT = -9, lastImpT = -9, extended = 0; int hits = 0, hitWType = -1; LONG impSeen = 0; DWORD startTick = 0, dmgSeen = 0;   // shooting it while it is dying; the weapon type of the killing hit
 	bool real = false; bool gOpen = false; float gFrom = 0;                      // the ground under it has a drop deeper than the rays reached; the body's height when that mesh was asked for
@@ -170,6 +172,7 @@ struct Session {
 	double costSum = 0, costMax = 0, beginMs = 0, startMs = 0; unsigned costN = 0;
 	unsigned hiddenMask = 0; bool headGone = false, legGone = false, balancing = false;   // rig parts whose bones are scaled away (cut off); head among them; trying to stay on its feet
 	int mode = 0;                                               // 1 = the game's own bodies are driven by velocity; 0 = bones are written (old way)
+	CoupleBody couple; bool coupled = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	struct DBody { uint32_t node, body, motion; }; std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
 };
 static std::vector<Session*> g_active; static std::map<uint32_t, DWORD> g_recent, g_recentKnock;
@@ -284,8 +287,8 @@ static NmWorld* RealWorld(Session& s, const float c[3], float fallSpeed) {
 		if (w && t.count() && g_api->nm_world_add_mesh(w, t.pos.data(), (int)t.pos.size() / 3, t.tri.data(), (int)t.count(), nullptr) != 0) { g_api->nm_world_destroy(w); w = nullptr; }
 		if (w) g_api->nm_world_add_floor(w, c[0], c[1], c[2] - down - 1.2f, g_x.floorHalfMesh);
 	}
-	if (said++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s, %.1f ms%s%s", s.id, w ? "used" : "not used", (unsigned)t.count(),
-		st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", NowMs() - t0, st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
+	if (said++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain, %d meshes out of reach; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s, %.1f ms%s%s", s.id, w ? "used" : "not used", (unsigned)t.count(),
+		st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.far_, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", NowMs() - t0, st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
 	return w;
 }
 
@@ -528,8 +531,63 @@ static void DriveBodies(Session& s, const float* tr) {
 	s.nWritten = n; if (n) { float m = errSum / n; if (s.firstErr < 0) s.firstErr = m; s.driveErr = m; s.driveMaxErr = errMax; }
 }
 
+// [Drive] Coupling=1. One body: the game's ragdoll keeps its own speed, contacts and bounce; Delirium's muscles are added to it as a push of limited strength, and Delirium is pulled back to it a little on
+// every step (src/couple.cpp, tested by tools/couple_test.py). stepped: seconds the engine has just simulated, 0 on a frame it skipped.
+static void CoupleInit(Session& s) {                             // where the joints are in each part's own frame: read from the new agent, before it is given the actor's pose
+	float tr[21 * 7]; if (g_api->nm_agent_get_part_transforms(s.agent, tr, 21) < 0) return;
+	for (int i = 0; i < 21; i++) {
+		int32_t par = -1, jp = -1; float m, rad, half, piv[3] = { 0, 0, 0 }, fr[4], lim[3], arm = 0; g_api->nm_build_part_info(g_fit, i, &m, &rad, &half, &par); g_api->nm_agent_get_joint(s.agent, i, &jp, piv, fr, lim, &arm);
+		auto local = [&](int k) { const float* t = tr + k * 7; return rot(conj(norm(Q{ t[3], t[4], t[5], t[6] })), V3{ piv[0] - t[0], piv[1] - t[1], piv[2] - t[2] }); };
+		s.couple.parent[i] = par >= 0 && par < 21 ? par : -1; s.couple.toJoint[i] = local(i); s.couple.toParentJoint[i] = par >= 0 && par < 21 ? local(par) : V3{ 0, 0, 0 };
+	}
+	uint32_t hk = 0; float g[3]; static int said = 0;             // hkpWorld +0x10: gravity
+	if (PickWorld() && Rd(PickWorld() + 8, &hk, 4) && Rd(hk + 0x10, g, 12)) {
+		const float gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) * 7.0f * kUnit; if (said++ < 1) Log("couple: the game's gravity is (%.2f %.2f %.2f), %.2f m/s2", g[0], g[1], g[2], gl);
+		if (gl > 1.0f && gl < 40.0f) { s.gravity = mulMTV(s.rootW.R, V3{ g[0], g[1], g[2] }) * (7.0f * kUnit / (s.rootW.S != 0 ? s.rootW.S : 1.0f)); s.coupled = true; return; }
+	}
+	s.gravity = mulMTV(s.rootW.R, V3{ 0, 0, -9.81f }); s.coupled = true;
+}
+static void LogBodies(const Session& s) {                        // what the game's ragdoll is made of, next to Delirium's
+	static int said = 0; if (said++ >= 1) return;
+	for (auto& d : s.dbodies) {
+		auto it = s.rotPart.find(d.node); if (it == s.rotPart.end()) continue; const int i = it->second; uint32_t sh = 0, vt = 0; float rad = 0, a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 }, im = 0, m = 0, er = 0, eh = 0; int32_t par;
+		Rd(d.motion - 0xE0 + 0x10, &sh, 4); if (sh) { Rd(sh, &vt, 4); Rd(sh + 0x10, &rad, 4); Rd(sh + 0x20, a, 12); Rd(sh + 0x30, b, 12); } Rd(d.motion + 0xCC, &im, 4); g_api->nm_build_part_info(g_fit, i, &m, &er, &eh, &par);
+		Log("body: %-18s shape %08X radius %.3f m, (%.2f %.2f %.2f) (%.2f %.2f %.2f), mass %.1f | Delirium's: radius %.3f m, half length %.3f m, mass %.1f", g_rig.part[i].ref.c_str(), vt, rad * 0.1f, a[0], a[1], a[2], b[0], b[1], b[2], im > 0 ? 1.0f / im : 0.0f, er, eh, m);
+	}
+}
+static void CoupleBodies(Session& s, float dt, float stepped) {
+	V3 p[21]; Q q[21]; if (!CapturePose(s, p, q)) return;
+	const float S = s.rootW.S != 0 ? s.rootW.S : 1.0f, toM = 7.0f * kUnit / S;                          // Havok units -> metres in the root frame
+	const V3 T{ s.rootW.T[0] / 7.0f, s.rootW.T[1] / 7.0f, s.rootW.T[2] / 7.0f };
+	CouplePart sim[21], real[21]; bool has[21] = {}; uint32_t body[21] = {}; V3 arm[21];
+	for (int i = 0; i < 21; i++) {
+		const float* t = s.tr + i * 7; float v[3] = { 0, 0, 0 }, w[3] = { 0, 0, 0 }; g_api->nm_agent_get_part_velocity(s.agent, i, v, w);
+		sim[i] = { { t[0], t[1], t[2] }, { v[0], v[1], v[2] }, { w[0], w[1], w[2] }, norm(Q{ t[3], t[4], t[5], t[6] }) }; real[i] = { p[i], { 0, 0, 0 }, { 0, 0, 0 }, q[i] };
+	}
+	for (auto& d : s.dbodies) {
+		auto it = s.rotPart.find(d.node); if (it == s.rotPart.end()) continue; const int i = it->second; float c[3], l[3], a[3];
+		if ((s.hiddenMask & (1u << i)) || !GameGetBodyMotion(d.body, c, l, a)) continue;
+		has[i] = true; body[i] = d.body; real[i].w = mulMTV(s.rootW.R, V3{ a[0], a[1], a[2] });
+		arm[i] = mulMTV(s.rootW.R, V3{ c[0], c[1], c[2] } - T) * toM - p[i];                              // from the part's centre to the body's centre of mass, which is what its speed belongs to
+		real[i].v = mulMTV(s.rootW.R, V3{ l[0], l[1], l[2] }) * toM - cross(real[i].w, arm[i]);
+	}
+	CoupleCfg c; c.push = g_x.couplePush; c.pushAngular = g_x.couplePushAngular; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm;
+	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
+	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !s.balancing || s.relaxed, first, s.gravity, &worst, &wp);
+	for (int i = 0; i < 21; i++) if (has[i]) {
+		const V3 l = mulMV(s.rootW.R, real[i].v + cross(real[i].w, arm[i])) * (1.0f / toM), w = mulMV(s.rootW.R, real[i].w); const float lv[3] = { l.x, l.y, l.z }, av[3] = { w.x, w.y, w.z }; if (GameSetBodyVelocity(body[i], lv, av)) n++;
+	}
+	if (stepped > 0 && !first) {
+		float st[21 * 13]; bool ok = true;
+		for (int i = 0; i < 21; i++) { const CouplePart& a = sim[i]; float* o = st + i * 13; const float v[13] = { a.p.x, a.p.y, a.p.z, a.q.x, a.q.y, a.q.z, a.q.w, a.v.x, a.v.y, a.v.z, a.w.x, a.w.y, a.w.z }; memcpy(o, v, sizeof v); for (float f : v) ok = ok && std::isfinite(f); }
+		if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
+	}
+	s.nWritten = n; s.driveErr = err * S / kUnit; s.driveMaxErr = worst * S / kUnit; s.driveWorstPart = wp; if (s.firstErr < 0) s.firstErr = s.driveErr;
+}
+
 // When the drive ends, the bodies still carry the last velocity we gave them. Left alone they shoot off once ("the corpse jumps"), so stop them first.
 static void StopDrive(Session& s) {
+	if (s.coupled) return;                                        // coupled bodies carry their own speed, nothing to stop
 	const float z[3] = { 0, 0, 0 };
 	for (auto& d : s.dbodies) GameSetBodyVelocity(d.body, z, z);
 }
@@ -733,6 +791,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	s.agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
 	if (!s.agent) return false;
 	g_api->nm_agent_set_mode(s.agent, NM_MODE_LEAD);
+	if (g_x.coupling && g_driveBodies) CoupleInit(s);
 	g_api->nm_agent_set_part_states(s.agent, st, 21); g_api->nm_agent_set_zero_pose(s.agent, zp, 21);
 	const double T2 = NowMs();
 	V3 chest = p[10], cv = vel[10]; float hs = std::sqrt(cv.x * cv.x + cv.y * cv.y);
@@ -814,7 +873,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (!s.mode && s.hiddenMask && g_skipDismembered) { Log("observe[%u]: cut-off limb and the bodies cannot be driven, leaving the corpse to the game", s.id); return false; }
 	if (!s.mode && s.needDynamic) { Log("observe[%u]: not a ragdoll the simulation can drive, left to the game", s.id); return false; }
 	if (!s.mode && isPlayer) { Log("observe[%u]: player: the game's bodies cannot be driven, left to the game (the player is never switched to keyframed)", s.id); return false; }
-	if (!s.mode) KeyframeGameBodies(s);
+	if (!s.mode) { s.coupled = false; KeyframeGameBodies(s); }
+	if (s.mode == 1) LogBodies(s);
 	if (isPlayer && s.mode == 1 && g_x.playerDeathCam) { uint8_t tp = 1; Rd(plA + 0x64A, &tp, 1); if (!tp) { const uint8_t one = 1; Wr(plA + 0x64A, &one, 1); Wr(plA + 0x64C, &one, 1); Log("observe[%u]: player: died in first person, the third-person camera is switched on to show the ragdoll", s.id); } }
 	s.impSeen = g_impN;
 	if (s.verbose) Log("observe[%u]: Delirium body started (pelvis %.2f m/s, chest %.2f m/s)", s.id, len(vel[0]), len(vel[10]));
@@ -1069,8 +1129,10 @@ static bool Step(Session& s) {
 					}
 				}
 			}
-			DriveBodies(s, s.tr);
-			if (g_x.resync && s.frame > 8) {                                                               // held back by geometry the simulation does not know: move it to where the bodies are
+			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else DriveBodies(s, s.tr);
+			if (s.coupled) {                                                                              // should not happen: something carried the body off (a teleport)
+				if (s.frame > 8 && s.driveErr > 110.0f && s.rt - s.lastResync > 0.5f) { ResyncAgent(s); s.lastResync = s.rt; s.resyncs++; static int said = 0; if (said++ < 12) Log("observe[%u]: the two bodies are %.0f units apart, simulation moved to the game's", s.id, s.driveErr); }
+			} else if (g_x.resync && s.frame > 8) {                                                               // held back by geometry the simulation does not know: move it to where the bodies are
 				const bool high = s.driveErr > g_x.resyncMean || (s.driveMaxErr > g_x.resyncMax && s.driveErr > g_x.resyncMin);
 				if (s.driveErr < g_x.resyncMean * 0.6f && s.driveMaxErr < g_x.resyncMax * 0.6f) s.resyncArmed = true;   // the error has to come back down before another resync
 				if (high && s.resyncArmed) {
@@ -1091,7 +1153,8 @@ static bool Step(Session& s) {
 		if (stepNow) { fastest = 0;
 		for (int i = 0; i < 21; i++) { V3 np{ s.tr[i * 7], s.tr[i * 7 + 1], s.tr[i * 7 + 2] }, op{ s.prev[i * 3], s.prev[i * 3 + 1], s.prev[i * 3 + 2] }; fastest = std::max(fastest, len(np - op) / sdt); s.prev[i * 3] = np.x; s.prev[i * 3 + 1] = np.y; s.prev[i * 3 + 2] = np.z; }
 		const bool down = (g_api->nm_agent_has_fallen(s.agent) != 0 || g_api->nm_agent_is_settled(s.agent) != 0) && (!s.balancing || s.relaxed);   // a body that is still balancing (and has not run out of strength) is not at rest, however still it stands
-		if (s.simTime >= g_x.restMinSeconds && fastest < g_restSpeed && down && s.tlNext >= s.tl.size()) s.calmT += sdt; else s.calmT = 0;   // calm, fallen, and no flailing still scripted
+		if (s.simTime >= g_x.restMinSeconds && fastest < g_restSpeed && down && s.tlNext >= s.tl.size()) s.calmT += sdt; else s.calmT = 0;
+		s.errSum += s.driveErr; s.errN++; s.errTop = std::max(s.errTop, s.driveErr);   // calm, fallen, and no flailing still scripted
 		s.lastFastest = fastest; }
 		if (s.verbose && (s.frame == 1 || s.frame % 60 == 0))
 		{ Log("observe[%u] f%03u dt=%.1fms (wall %.1f) pelvis z=%.2f head z=%.2f fastest part %.2f m/s | wrote %u bones + %u below | game moved them %.2f units", s.id, s.frame, dt * 1000, wallMs, s.tr[2], s.tr[12 * 7 + 2], fastest, s.nWritten, s.nPropagated, s.mode == 1 ? s.driveErr : dev);
@@ -1126,7 +1189,7 @@ void ObserveReset() {
 }
 
 static void PerfLog(const Session& s) {
-	Log("observe[%u]: summary: ended by %s after %.1f s of simulation (%u frames); kill impulse x%.2f, peak speed %.1f m/s, %d resyncs, %d ground refreshes, %d shots%s", s.id, s.endWhy ? s.endWhy : "a game state change or reload", s.simTime, s.frame, s.impScale, s.peakSpeed, s.resyncs, s.nGround, s.hits, s.knock ? (s.unconscious ? ", unconscious" : ", knocked down") : "");
+	Log("observe[%u]: summary: ended by %s after %.1f s of simulation (%u frames); kill impulse x%.2f, peak speed %.1f m/s, %d resyncs, the two bodies %.1f units apart on average (%.1f at most), %d ground refreshes, %d shots%s", s.id, s.endWhy ? s.endWhy : "a game state change or reload", s.simTime, s.frame, s.impScale, s.peakSpeed, s.resyncs, s.errN ? s.errSum / s.errN : 0.0, s.errTop, s.nGround, s.hits, s.knock ? (s.unconscious ? ", unconscious" : ", knocked down") : "");
 	if (g_x.profile && s.costN) Log("perf[%u]: %u frames, plugin cost avg %.3f ms, max %.2f ms; start-up: Begin %.1f ms, engine %.1f ms", s.id, s.costN, s.costSum / s.costN, s.costMax, s.beginMs, s.startMs);
 }
 static void PollReloadKey() {

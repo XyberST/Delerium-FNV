@@ -1,0 +1,37 @@
+#include "couple.h"
+#include <algorithm>
+
+static V3 Cap(V3 a, float m) { const float l = len(a); return l > m ? a * (m / l) : a; }
+static V3 Turn(Q to, Q from) {                        // rotation vector from one to the other
+	Q d = mul(to, conj(from)); if (d.w < 0) d = { -d.x, -d.y, -d.z, -d.w };
+	const float s = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z); if (s < 1e-6f) return { 0, 0, 0 };
+	return V3{ d.x, d.y, d.z } * (2.0f * std::atan2(s, d.w) / s);
+}
+static Q Turned(Q q, V3 r) { const float a = len(r); if (a < 1e-6f) return q; const float s = std::sin(a * 0.5f) / a; return norm(mul(Q{ r.x * s, r.y * s, r.z * s, std::cos(a * 0.5f) }, q)); }
+
+float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* real, const bool* has, float dt, float back, bool limp, bool first, V3 gravity, float* worst, int* worstPart) {
+	float sum = 0, mx = 0, speed = 0; int n = 0, mp = -1; V3 e[21], r[21];
+	for (int i = 0; i < 21; i++) if (has[i]) { e[i] = sim[i].p - real[i].p; r[i] = Turn(sim[i].q, real[i].q); const float l = len(e[i]); sum += l; speed += len(sim[i].v); n++; if (l > mx) { mx = l; mp = i; } }
+	if (worst) *worst = mx;
+	if (worstPart) *worstPart = mp;
+	if (!n) return 0;
+	float k = 1.0f; if (limp) k = c.calm + (1.0f - c.calm) * std::min(1.0f, std::max(0.0f, (speed / n - 0.15f) / 0.35f));   // a limp body that hardly moves is left to lie
+	b.strength += (k - b.strength) * std::min(1.0f, dt / 0.6f);
+	if (b.known && c.give < 1.0f) { float knock = 0; V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) if (has[i]) m = m + (real[i].v - b.expect[i]) * (1.0f / n); knock = std::sqrt(m.x * m.x + m.y * m.y);   // sideways only: landing is not a wall
+		if (knock > 0.5f) b.strength = std::min(b.strength, c.give); }
+	k = b.strength;
+	for (int i = 0; i < 21; i++) if (has[i]) {
+		CouplePart& o = real[i]; const CouplePart& s = sim[i]; const V3 v0 = o.v, w0 = o.w;
+		const V3 dv = s.v + Cap(e[i] * (1.0f / std::max(0.02f, c.tau)), c.close) - v0, dw = s.w + Cap(r[i] * (1.0f / std::max(0.02f, c.tauAngular)), c.closeAngular) - w0;
+		if (first) { o.v = v0 + dv; o.w = w0 + dw; }
+		else { o.v = v0 + Cap(dv, c.push * dt * k) - gravity * (dt * k); o.w = w0 + Cap(dw, c.pushAngular * dt * k); }   // the muscles carry the weight the game is about to add
+		if (back > 0 && !first) {                     // and Delirium comes back to the real body (its speed before this push)
+			const float f = 1.0f - std::exp(-back / std::max(0.02f, c.back)), l = len(e[i]), far = l > c.slack ? (l - c.slack) / l : 0.0f;
+			sim[i].p = s.p - e[i] * (f * far); sim[i].q = Turned(s.q, r[i] * (-f * c.backTurn));
+			sim[i].v = s.v + (v0 - s.v) * f; sim[i].w = s.w + (w0 - s.w) * (f * c.backTurn);
+		}
+	}
+	if (back > 0 && !first) for (int i = 0; i < 21; i++) { const int p = b.parent[i]; if (p >= 0 && p < i) sim[i].p = sim[p].p + rot(sim[p].q, b.toParentJoint[i]) - rot(sim[i].q, b.toJoint[i]); }   // its joints stay together
+	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;
+	b.known = true; return sum / n;
+}

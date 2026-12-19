@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 struct WorldXform;
-struct StaticStats { int bodies = 0, near_ = 0, meshes = 0, hulls = 0, boxes = 0, terrain = 0, bad = 0, capped = 0; std::string unknown; };
+struct StaticStats { int bodies = 0, near_ = 0, meshes = 0, hulls = 0, boxes = 0, terrain = 0, bad = 0, capped = 0, far_ = 0; std::string unknown; };
 struct StaticTris { std::vector<float> pos; std::vector<uint32_t> tri; size_t count() const { return tri.size() / 3; } };
 // hkpWorld: the bhkWorld's pointer at +8. toMetres: metres per Havok unit. The result is in the frame 'root' (metres, the actor's root: rotation R, translation T in game units).
 // centre, radius, up, down: the box to collect, metres in that frame. Returns false when the world could not be read.

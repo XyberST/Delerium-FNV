@@ -92,4 +92,16 @@ for i, (name, s, kind) in enumerate(cases):
         ml = [min(T[k + j] for T in mine for j in (0, 3, 6)) for k in range(3)] if mine else [9e9] * 3; mh = [max(T[k + j] for T in mine for j in (0, 3, 6)) for k in range(3)] if mine else [9e9] * 3
         e = max(max(abs(p - q) for p, q in zip(lo, ml)), max(abs(p - q) for p, q in zip(hi, mh))); ok = e < (0.25 if kind == 'loose' else 0.12 if name in ('box', 'transform', 'convex translate', 'list with a disabled child') else 5e-3); extra = f'bounds differ by {e:.4f}, {len(mine)} triangles'
     fails += not ok; print('ok  ' if ok else 'FAIL', f'{name:28}', extra, r.stderr.strip())
+# the bounds the game caches for a mesh (world space, +0x60 / +0x70, for the transform at +0x20): a near mesh must be read, a far one may be skipped, a stale cache must not hide anything
+for what in ('near', 'far', 'stale'):
+    c, t = X[0]; o = cases[0][1]
+    while rd(o, 'I')[0] in (0x10CA330, 0x10D0DAC): o = rd(o + 0x34, 'I')[0]
+    xb = struct.pack('<16f', *c[0], 0, *c[1], 0, *c[2], 0, *t, 1); uc.mem_write(BASE, blob); uc.mem_write(tb, xb); call(vfn(o, 7), o, tb, 0.0, ab); box6 = bytes(uc.mem_read(ab, 32)); m2 = bytearray(blob)
+    def put(a, b): m2[a - BASE:a - BASE + len(b)] = b
+    if what == 'stale': box6 = struct.pack('<8f', *[5000 + i for i in range(3)], 0, *[5010 + i for i in range(3)], 0); xb = struct.pack('<16f', *c[0], 0, *c[1], 0, *c[2], 0, *[q + 3 for q in t], 1)
+    assert struct.unpack('<f', box6[:4]) != struct.unpack('<f', box6[16:20])
+    put(o + 0x20, xb); put(o + 0x60, box6); put(o + 0x80, struct.pack('<f', rd(o + 0x90, 'f')[0])); open(tmp + '/blob2', 'wb').write(m2)
+    if what != 'stale': uc.mem_write(BASE, bytes(m2)); uc.mem_write(tb, xb); call(vfn(o, 7), o, tb, 0.0, ab); assert bytes(uc.mem_read(ab, 12)) == box6[:12]      # the game itself answers from this cache
+    q = [p + (40 if what == 'far' else 0) for p in t]; r = subprocess.run([sys.argv[2], tmp + '/blob2', hex(BASE), hex(hkw), '0', hex(isl), repr(K), *map(str, q), '8'], capture_output=True, text=True); n = r.stdout.count('\n')
+    ok = (n == 0) if what == 'far' else n >= 25; fails += not ok; print('ok  ' if ok else 'FAIL', f'cached bounds, {what:13}', f'{n} triangles', r.stderr.strip())
 print(fails, 'failed'); sys.exit(fails > 0)

@@ -37,6 +37,7 @@ void ObserveSetHitLocation(bool on, float minKick, float head, float torso, floa
 // Everything below is read from DeliriumFNV.ini and can be changed live (ReloadKey).
 struct ExtraCfg {
 	// drive: how the game's own bodies are pulled toward Delirium's pose
+	bool coupling = true; float couplePush = 18.0f, couplePushAngular = 60.0f, coupleBack = 0.12f, coupleGive = 0.1f, coupleCalm = 0.2f;   // one body: the game's ragdoll is pushed, never overwritten (see couple.h); false = the old drive
 	float driveTau = 0.06f;              // time constant of the pull, seconds (bigger = softer)
 	float driveSoftAbove = 60.0f;        // mean distance (game units) above which the pull is softened
 	float driveMaxCatchUp = 50.0f;       // never ask a body to close more than this many units at once

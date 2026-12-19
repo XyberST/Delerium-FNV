@@ -137,6 +137,12 @@ void GameBodyDescribe(uint32_t body, char* out, size_t n) {         // for the l
 	snprintf(out, n, "body %08X vt %08X hkp %08X motion vt %08X slot16 %08X slot17 %08X", body, [&] { uint32_t v = 0; Rd(body, &v, 4); return v; }(), hkp, vt, a, b);
 }
 bool GameBodyOk(uint32_t body) { uint32_t m, a, b; return MotionOf(body, m, a, b); }
+// Motion +0x60: the centre of mass in the world (hkSweptTransform::centerOfMass1), the point the linear velocity at +0xD0 belongs to (see the impulse at a point, 0xD1E410).
+bool GameGetBodyMotion(uint32_t body, float com[3], float lin[3], float ang[3]) {
+	uint32_t m, a, b; if (!MotionOf(body, m, a, b) || !Rd(m + 0x60, com, 12) || !Rd(m + 0xD0, lin, 12) || !Rd(m + 0xE0, ang, 12)) return false;
+	for (int i = 0; i < 3; i++) if (!(std::fabs(com[i]) < 1e6f) || !(std::fabs(lin[i]) < 1000.0f) || !(std::fabs(ang[i]) < 1000.0f)) return false;
+	return true;
+}
 bool GameSetBodyVelocity(uint32_t body, const float lin[3], const float ang[3]) {
 	uint32_t m, a, b; if (!MotionOf(body, m, a, b)) return false;
 	alignas(16) float l[4] = { lin[0], lin[1], lin[2], 0 }, w[4] = { ang[0], ang[1], ang[2], 0 };

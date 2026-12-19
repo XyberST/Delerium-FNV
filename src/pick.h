@@ -25,4 +25,5 @@ bool GameSetMotionType(uint32_t collisionObject, int motionType);
 // Sets the Havok linear / angular velocity of a bhkRigidBody through its hkpMaxSizeMotion (FalloutNV 1.4.0.525). Vectors are Havok units per second (game units / 7).
 bool GameBodyOk(uint32_t bhkRigidBody);
 void GameBodyDescribe(uint32_t bhkRigidBody, char* out, size_t n);                                      // true if the object's vtable has the expected setters
+bool GameGetBodyMotion(uint32_t bhkRigidBody, float com[3], float lin[3], float ang[3]);   // centre of mass (Havok units, world), its velocity (Havok units a second), spin (rad/s)
 bool GameSetBodyVelocity(uint32_t bhkRigidBody, const float lin[3], const float ang[3]);

@@ -26,6 +26,8 @@ bool ReadXf(uint32_t a, Xf& x) {
 }
 Xf Then(const Xf& a, const Xf& b) { Xf x; for (int i = 0; i < 3; i++) x.c[i] = a.c[0] * b.c[i].x + a.c[1] * b.c[i].y + a.c[2] * b.c[i].z; x.t = a(b.t); return x; }   // b first, then a
 
+bool Same(const Xf& a, const Xf& b) { for (int i = 0; i < 3; i++) if (len(a.c[i] - b.c[i]) > 1e-3f) return false; return len(a.t - b.t) < 1e-2f; }
+
 struct Walker {
 	StaticTris& out; StaticStats& st; size_t maxTris;
 	const float* R; V3 T; float toM;                             // root frame: Havok units -> metres in it
@@ -61,7 +63,8 @@ struct Walker {
 		if (!nt || !nv) return true;
 		if (nt > 400000 || nv > 65536) return false;
 		QueryIn(x, lo, hi);
-		if (Rd(s + 0x80, &cached, 4) && cached == sc.x && Vec(s + 0x60, blo) && Vec(s + 0x70, bhi) && blo.x < bhi.x && Apart(blo, bhi, lo, hi)) return true;      // the bounds the game keeps for it
+		// The bounds the game keeps for it (+0x60 / +0x70) are in the world, for the transform at +0x20, and only good while that is still the body's transform (see 0xCA37E0).
+		Xf cx; if (Rd(s + 0x80, &cached, 4) && cached == sc.x && Vec(s + 0x60, blo) && Vec(s + 0x70, bhi) && blo.x < bhi.x && ReadXf(s + 0x20, cx) && Same(cx, x) && Apart(blo, bhi, wlo - V3{ 0.2f, 0.2f, 0.2f }, whi + V3{ 0.2f, 0.2f, 0.2f })) { st.far_++; return true; }
 		vert.resize(nv); idx.resize((size_t)nt * 4); if (!Rd(pv, vert.data(), (size_t)nv * 12) || !Rd(pt, idx.data(), (size_t)nt * 8)) return false;
 		for (V3& v : vert) v = Mul(v, sc);
 		for (uint32_t i = 0; i < nt; i++) { const uint16_t* k = &idx[i * 4]; if (k[0] < nv && k[1] < nv && k[2] < nv) MeshTri(x, lo, hi, vert[k[0]], vert[k[1]], vert[k[2]]); }

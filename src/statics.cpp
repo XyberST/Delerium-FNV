@@ -168,16 +168,24 @@ bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, cons
 		uint32_t a = 0, n = 0; if (!U32(hk + list, a) || !U32(hk + list + 4, n) || !n || n > 20000) continue;
 		std::vector<uint32_t> is(n); if (Rd(a, is.data(), n * 4u)) for (uint32_t i : is) if (i > 0x10000) w.Island(i);
 	}
+	// The game's meshes stop a body from both sides, Delirium's triangles only from the front: what lies face down under the body gets a face up as well.
+	for (size_t i = 0, n = out.tri.size(); i < n; i += 3) {
+		V3 v[3]; for (int k = 0; k < 3; k++) { const float* p = &out.pos[out.tri[i + k] * 3]; v[k] = { p[0], p[1], p[2] }; }
+		const V3 m = (v[0] + v[1] + v[2]) * (1.0f / 3), nr = cross(v[1] - v[0], v[2] - v[0]); if (nr.z > -0.5f * len(nr) || m.z > centre[2] || std::fabs(m.x - centre[0]) > 3.0f || std::fabs(m.y - centre[1]) > 3.0f) continue;
+		const uint32_t a = out.tri[i], b = out.tri[i + 1], c = out.tri[i + 2]; out.tri.push_back(a); out.tri.push_back(c); out.tri.push_back(b); st.flipped++;
+	}
 	return true;
 }
 float StaticsBelow(const StaticTris& t, const float p[3], float& facing) {
-	float best = -1; facing = 0;
+	float best = -1, under = -1; facing = 0;                       // under: the nearest one seen from below, only reported when no floor faces up within 3 m (a flipped or single-sided thing under the body is not the floor)
 	for (size_t i = 0; i < t.tri.size(); i += 3) {
 		const float *a = &t.pos[t.tri[i] * 3], *b = &t.pos[t.tri[i + 1] * 3], *c = &t.pos[t.tri[i + 2] * 3];
 		const float nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]); if (std::fabs(nz) < 1e-9f) continue;
 		const float u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / nz, v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / nz;
 		if (u < 0 || v < 0 || u + v > 1) continue;
-		const float d = p[2] - (a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])); if (d >= 0 && (best < 0 || d < best)) { best = d; facing = nz > 0 ? 1.0f : -1.0f; }
+		const float d = p[2] - (a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])); if (d < 0) continue; float& q = nz > 0 ? best : under; if (q < 0 || d < q) q = d;
 	}
-	return best;
+	if (best >= 0 && (under < 0 || best < 3.0f)) { facing = 1; return best; }
+	if (under >= 0) { facing = -1; return under; }
+	facing = best >= 0 ? 1.0f : 0.0f; return best;
 }

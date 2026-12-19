@@ -1,6 +1,7 @@
 // The C door tools/couple_test.py uses.
 #include "couple.h"
 #include <cstring>
+#include "drama.h"
 static V3 v3(const float* f) { return { f[0], f[1], f[2] }; } static void o3(float* f, V3 v) { f[0] = v.x; f[1] = v.y; f[2] = v.z; }
 extern "C" void* cb_new(const int* par, const float* lp, const float* la) { auto* b = new CoupleBody(); for (int i = 0; i < 21; i++) { b->parent[i] = par[i]; b->toParentJoint[i] = v3(lp + i * 3); b->toJoint[i] = v3(la + i * 3); } return b; }
 extern "C" float cb_step(void* b, const float* cfg, float* sim, float* real, float dt, float back, int limp, int first, float* worst) {   // 13 floats a part: p, q xyzw, v, w
@@ -10,3 +11,4 @@ extern "C" float cb_step(void* b, const float* cfg, float* sim, float* real, flo
 	for (int k = 0; k < 2; k++) for (int i = 0; i < 21; i++) { float* f = F[k] + i * 13; const CouplePart& p = P[k][i]; o3(f, p.p); f[3] = p.q.x; f[4] = p.q.y; f[5] = p.q.z; f[6] = p.q.w; o3(f + 7, p.v); o3(f + 10, p.w); }
 	return m;
 }
+extern "C" int cb_drama(float d, const char** names, float* v, float* push, float* time) { DramaParam p[16]; const int n = DramaParams(d, p); for (int i = 0; i < n; i++) { names[i] = p[i].name; v[i] = p[i].value; } *push = DramaPush(d); *time = DramaTime(d); return n; }

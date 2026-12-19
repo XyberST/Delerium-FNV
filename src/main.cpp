@@ -5,6 +5,7 @@
 #include "engine.h"
 #include "ingame.h"
 #include "script.h"
+#include "drama.h"
 #include "observe.h"
 #include <windows.h>
 #include <shlobj.h>
@@ -50,7 +51,7 @@ static void ApplyIni(const std::string& ini) {
 	  if (GetPrivateProfileIntA("Scripts", "Enabled", 1, ini.c_str())) ScriptLoad(InPluginDir(fn), InPluginDir(ym)); else ScriptClear(); }
 	ObserveSetDrive(GetPrivateProfileIntA("General", "Drive", 1, ini.c_str()) != 0);
 	ObserveSetRequireDead(GetPrivateProfileIntA("General", "RequireDead", 1, ini.c_str()) != 0);
-	char b[32]; GetPrivateProfileStringA("General", "SimSeconds", "8", b, sizeof b, ini.c_str()); float sim = (float)atof(b);
+	char b[32]; GetPrivateProfileStringA("General", "SimSeconds", "10", b, sizeof b, ini.c_str()); float sim = (float)atof(b);
 	GetPrivateProfileStringA("General", "HoldSeconds", "300", b, sizeof b, ini.c_str());
 	ObserveSetLimits(GetPrivateProfileIntA("General", "MaxActors", 4, ini.c_str()), sim, (float)atof(b));
 	{ char rs[32]; GetPrivateProfileStringA("General", "RestSpeed", "1.5", rs, sizeof rs, ini.c_str()); ObserveSetRelease(GetPrivateProfileIntA("General", "ReleaseAtRest", 1, ini.c_str()) != 0, (float)atof(rs), (unsigned)GetPrivateProfileIntA("General", "RestFrames", 30, ini.c_str())); }
@@ -72,6 +73,8 @@ static void ApplyIni(const std::string& ini) {
 		auto F = [&](const char* sec, const char* key, float d) { char def[32], v[32]; snprintf(def, sizeof def, "%g", d); GetPrivateProfileStringA(sec, key, def, v, sizeof v, ini.c_str()); return (float)atof(v); };
 		auto I = [&](const char* sec, const char* key, int d) { return (int)GetPrivateProfileIntA(sec, key, d, ini.c_str()); };
 		auto B = [&](const char* sec, const char* key, bool d) { return GetPrivateProfileIntA(sec, key, d ? 1 : 0, ini.c_str()) != 0; };
+		x.drama = F("Reactions", "Strength", x.drama); x.headlessSeconds = F("Reactions", "HeadlessSeconds", x.headlessSeconds); x.headlessChance = F("Reactions", "HeadlessChance", x.headlessChance); x.throesChance = F("Reactions", "ThroesChance", x.throesChance); x.throesSeconds = F("Reactions", "ThroesSeconds", x.throesSeconds); x.shotEach = B("Shooting", "EachBullet", x.shotEach); x.smallScale = F("Actors", "SmallScale", x.smallScale);
+		if (g_engine.nm_set_task_param) { DramaParam p[16]; const int n = DramaParams(x.drama, p); for (int i = 0; i < n; i++) g_engine.nm_set_task_param("NMShot_Standing", "*", p[i].name, p[i].value); }   // before [EngineParams], which has the last word
 		x.coupling = B("Drive", "Coupling", x.coupling); x.couplePush = F("Drive", "Push", x.couplePush); x.couplePushAngular = F("Drive", "PushAngular", x.couplePushAngular); x.coupleBack = F("Drive", "PullBack", x.coupleBack); x.coupleGive = F("Drive", "WallGive", x.coupleGive); x.coupleCalm = F("Drive", "CalmPush", x.coupleCalm);
 		x.driveTau = F("Drive", "Tau", x.driveTau); x.driveSoftAbove = F("Drive", "SoftAbove", x.driveSoftAbove); x.driveMaxCatchUp = F("Drive", "MaxCatchUp", x.driveMaxCatchUp);
 		x.driveMaxAngular = F("Drive", "MaxAngular", x.driveMaxAngular); x.fallFeed = F("Drive", "FallFeed", x.fallFeed); x.driveGiveUpDistance = F("Drive", "GiveUpDistance", x.driveGiveUpDistance); x.driveGiveUpSeconds = F("Drive", "GiveUpSeconds", x.driveGiveUpSeconds);
@@ -128,7 +131,7 @@ __declspec(dllexport) bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInf
 __declspec(dllexport) bool NVSEPlugin_Load(const NVSEInterface* nvse) {
 	PickLogDir();
 	LogOpen((g_logDir + "\\DeliriumFNV.log").c_str());
-	Log("DeliriumFNV 0.29 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
+	Log("DeliriumFNV 0.30 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
 	IngameInit(const_cast<NVSEInterface*>(nvse));
 	std::string ini = g_pluginDir + "\\DeliriumFNV.ini";
 	if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) ini = g_root + "\\DeliriumFNV.ini";   // also accept the ini beside the dll

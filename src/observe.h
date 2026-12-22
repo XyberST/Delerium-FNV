@@ -62,6 +62,7 @@ struct ExtraCfg {
 	bool largeActors = true;             // actors much bigger than a human (super mutants) may get Delirium: the rig was made for a human skeleton
 	float largeScale = 1.2f;             // leg bone length relative to the player's above which an actor counts as large
 	float impulseAll = 1.0f, impulseBullet = 1.0f, impulseMelee = 1.0f, impulseExplosion = 1.0f, impulseKnock = 1.0f, impulseOther = 1.0f;   // multipliers on the motion the game gives a body when it dies or is knocked down
+	float tripSpeed = 3.0f, tripChance = 0.8f, heavyKick = 4.5f, kneesChance = 0.25f, grabChance = 0.6f, grabReach = 0.9f, crawlChance = 0.15f;   // tumbling forward when shot running; a hard-hitting shot knocks the body off its feet; dropping to the knees; reaching for a wall; crawling
 	bool fetalAgony = true, holdGut = true;      // knocked-down / unconscious actors curl up, kick their legs and hold their gut
 	bool drown = true; float drownDepth = 0.9f, drownSeconds = 6.0f, drownBuoyancy = 0.92f, drownDrag = 2.0f;   // actors that die in water: depth of the feet below the surface (m), struggle time, how much of gravity the water cancels, drag
 	bool shotReact = true; float shotRapidWindow = 0.35f, shotExtend = 1.5f, shotMaxExtend = 4.0f, shotShorten = 0.35f, shotPush = 12.0f;   // shooting an actor that is dying on its feet

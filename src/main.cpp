@@ -96,6 +96,7 @@ static void ApplyIni(const std::string& ini) {
 		x.explosionForce = F("GameSettings", "ExplosionForce", x.explosionForce); x.explosionForceAngular = F("GameSettings", "ExplosionForceAngular", x.explosionForceAngular); x.projectileForce = F("GameSettings", "ProjectileForce", x.projectileForce);
 		x.bodyBuoyancy = F("GameSettings", "BodyBuoyancy", x.bodyBuoyancy); x.limbBuoyancy = F("GameSettings", "LimbBuoyancy", x.limbBuoyancy); x.grabStrength = F("GameSettings", "GrabStrength", x.grabStrength); x.bulletMaxSpeed = F("Impulse", "BulletMaxSpeed", x.bulletMaxSpeed); x.maxSpin = F("Impulse", "MaxSpin", x.maxSpin); x.maxLaunchSpeed = F("Impulse", "MaxLaunchSpeed", x.maxLaunchSpeed); x.blastSpeed = F("Impulse", "BlastSpeed", x.blastSpeed);
 		x.deathFallback = B("Reactions", "DeathFallback", x.deathFallback); x.playerDeathCam = B("Reactions", "PlayerDeathCam", x.playerDeathCam); x.resyncMin = F("Drive", "ResyncMin", x.resyncMin);
+		x.tripSpeed = F("Reactions", "TripSpeed", x.tripSpeed); x.tripChance = F("Reactions", "TripChance", x.tripChance); x.heavyKick = F("Reactions", "HeavyKick", x.heavyKick); x.kneesChance = F("Reactions", "KneesChance", x.kneesChance); x.grabChance = F("Reactions", "GrabChance", x.grabChance); x.grabReach = F("Reactions", "GrabReach", x.grabReach); x.crawlChance = F("Reactions", "CrawlChance", x.crawlChance);
 		x.fetalAgony = B("Reactions", "FetalAgony", x.fetalAgony); x.holdGut = B("Reactions", "HoldGut", x.holdGut);
 		x.drown = B("Reactions", "Drown", x.drown); x.drownDepth = F("Reactions", "DrownDepth", x.drownDepth); x.drownSeconds = F("Reactions", "DrownSeconds", x.drownSeconds); x.drownBuoyancy = F("Reactions", "DrownBuoyancy", x.drownBuoyancy); x.drownDrag = F("Reactions", "DrownDrag", x.drownDrag);
 		x.shotReact = B("Shooting", "ShotReact", x.shotReact); x.shotRapidWindow = F("Shooting", "RapidWindow", x.shotRapidWindow); x.shotExtend = F("Shooting", "Extend", x.shotExtend); x.shotMaxExtend = F("Shooting", "MaxExtend", x.shotMaxExtend); x.shotShorten = F("Shooting", "Shorten", x.shotShorten); x.shotPush = F("Shooting", "Push", x.shotPush);
@@ -131,7 +132,7 @@ __declspec(dllexport) bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInf
 __declspec(dllexport) bool NVSEPlugin_Load(const NVSEInterface* nvse) {
 	PickLogDir();
 	LogOpen((g_logDir + "\\DeliriumFNV.log").c_str());
-	Log("DeliriumFNV 0.34 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
+	Log("DeliriumFNV 0.35 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
 	IngameInit(const_cast<NVSEInterface*>(nvse));
 	std::string ini = g_pluginDir + "\\DeliriumFNV.ini";
 	if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) ini = g_root + "\\DeliriumFNV.ini";   // also accept the ini beside the dll

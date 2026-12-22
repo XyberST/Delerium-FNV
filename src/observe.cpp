@@ -1502,7 +1502,7 @@ static bool StartStagger(uint32_t actor, int limb, V3 pushW) {
 	const V3 push = mulMTV(s->rootW.R, pushW); float st[21 * 13], zp[21 * 7];
 	const int leg = limb == 2 ? 2 : limb == 3 ? 5 : -1, arm = limb == 0 ? 15 : limb == 1 ? 19 : -1, hitPart = leg >= 0 ? leg : arm;
 	for (int i = 0; i < 21; i++) {
-		V3 v = push * (i == hitPart ? 2.5f : 1.0f); float* o = st + i * 13; const float a[13] = { p[i].x, p[i].y, p[i].z, q[i].x, q[i].y, q[i].z, q[i].w, v.x, v.y, v.z, 0, 0, 0 }; memcpy(o, a, sizeof a);
+		V3 v = push * ((i == hitPart ? 2.5f : 1.0f) * (arm >= 0 ? 2.0f : 1.0f));   /* an arm hit can take a harder shove: it never takes the legs away */ float* o = st + i * 13; const float a[13] = { p[i].x, p[i].y, p[i].z, q[i].x, q[i].y, q[i].z, q[i].w, v.x, v.y, v.z, 0, 0, 0 }; memcpy(o, a, sizeof a);
 		float* z = zp + i * 7; z[0] = p[i].x; z[1] = p[i].y; z[2] = p[i].z; z[3] = q[i].x; z[4] = q[i].y; z[5] = q[i].z; z[6] = q[i].w;
 	}
 	g_api->nm_agent_set_part_states(s->agent, st, 21); g_api->nm_agent_set_zero_pose(s->agent, zp, 21);
@@ -1515,6 +1515,29 @@ static bool StartStagger(uint32_t actor, int limb, V3 pushW) {
 	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (said++ < 20) Log("living: actor %08X's %s crippled: Delirium stagger for %.1f s", actor, names[limb], g.T);
 	return true;
 }
+// A pose onto a living skeleton by turning its bones only: every bone keeps its length and offset from its parent (no stretching), only the topmost one is also moved,
+// and everything below is placed again from its parent, the weapon and other attachments included.
+static void DriveTurns(Session& s, const float* tr) {
+	if (s.order.empty()) return;
+	std::map<uint32_t, WorldXform> nw; const uint32_t top = s.order[0];
+	for (uint32_t n : s.order) {
+		const int rp = s.rotPart[n], pp = s.posPart[n]; const uint32_t par = NodeParent(n); WorldXform pw, l;
+		if (!par || !NodeLocal(n, l)) continue;
+		auto it = nw.find(par); if (it != nw.end()) pw = it->second; else if (!NodeWorld(par, pw)) continue;
+		if (l.S < 0.02f) continue;                                                                   // scaled away (cut off)
+		const Q qp = norm(Q{ tr[rp * 7 + 3], tr[rp * 7 + 4], tr[rp * 7 + 5], tr[rp * 7 + 6] });
+		float Rb[9], Rw[9]; toMat(norm(mul(qp, g_rig.part[rp].offset)), Rb); mulMM(s.rootW.R, Rb, Rw);
+		mulMTM(pw.R, Rw, l.R);
+		if (n == top) {                                                                              // the hips also go where the body is
+			const float* t = tr + pp * 7; const Q qq = norm(Q{ t[3], t[4], t[5], t[6] }); const V3 joint = V3{ t[0], t[1], t[2] } + rot(qq, g_rig.part[pp].anchor);
+			const V3 w = mulMV(s.rootW.R, joint * (s.rootW.S / kUnit)); const V3 d{ s.rootW.T[0] + w.x - pw.T[0], s.rootW.T[1] + w.y - pw.T[1], s.rootW.T[2] + w.z - pw.T[2] };
+			const V3 lt = mulMTV(pw.R, d) * (pw.S != 0 ? 1.0f / pw.S : 1.0f); l.T[0] = lt.x; l.T[1] = lt.y; l.T[2] = lt.z;
+		}
+		if (!NodeWriteLocal(n, l)) continue;
+		WorldXform w{}; mulMM(pw.R, l.R, w.R); w.S = pw.S * l.S; const V3 t = mulMV(pw.R, V3{ l.T[0], l.T[1], l.T[2] } * pw.S); w.T[0] = pw.T[0] + t.x; w.T[1] = pw.T[1] + t.y; w.T[2] = pw.T[2] + t.z; nw[n] = w;
+	}
+	UpdateBelow(top);
+}
 static bool StepStagger(Stagger& g) {
 	Session& s = *g.s; uint32_t ls = 9;
 	if (!Rd(s.actor + 0x108, &ls, 4) || ls != 0 || ActorRoot(s.actor) != s.root) return false;                // died (the death code takes over) or unloaded
@@ -1524,14 +1547,14 @@ static bool StepStagger(Stagger& g) {
 	WorldXform rw; if (NodeWorld(s.root, rw)) { const float dx = rw.T[0] - s.rootW.T[0], dy = rw.T[1] - s.rootW.T[1]; if (dx * dx + dy * dy > 60.0f * 60.0f && g.t < g.T - 0.3f) g.t = g.T - 0.3f; }   // it walked off: blend out now
 	if (g_api->nm_agent_step(s.agent, s.world, dt) < 0 || g_api->nm_agent_get_part_transforms(s.agent, s.tr, 21) < 0) return false;
 	const float in = std::min(1.0f, g.t / 0.08f), out = std::min(1.0f, (g.T - g.t) / 0.35f), w = std::min(in, out) * std::min(in, out) * (3 - 2 * std::min(in, out));
-	{ const float dx = s.tr[0] - pa[0].x, dy = s.tr[1] - pa[0].y, d = std::sqrt(dx * dx + dy * dy), lim = 0.3f; if (d > lim) { const float k = (d - lim) / d; for (int i = 0; i < 21; i++) { s.tr[i * 7] -= dx * k; s.tr[i * 7 + 1] -= dy * k; } } }   // the visible body never strays far from where the NPC really is
+	{ const float dx = s.tr[0] - pa[0].x, dy = s.tr[1] - pa[0].y, d = std::sqrt(dx * dx + dy * dy), lim = 0.45f; if (d > lim) { const float k = (d - lim) / d; for (int i = 0; i < 21; i++) { s.tr[i * 7] -= dx * k; s.tr[i * 7 + 1] -= dy * k; } } }   // the visible body never strays far from where the NPC really is
 	float tr[21 * 7];
 	for (int i = 0; i < 21; i++) {
 		const float* a = s.tr + i * 7; Q qd = norm(Q{ a[3], a[4], a[5], a[6] }); Q qn = qa[i]; if (qd.x * qn.x + qd.y * qn.y + qd.z * qn.z + qd.w * qn.w < 0) qd = { -qd.x, -qd.y, -qd.z, -qd.w };
 		const Q qb = norm(Q{ qn.x + (qd.x - qn.x) * w, qn.y + (qd.y - qn.y) * w, qn.z + (qd.z - qn.z) * w, qn.w + (qd.w - qn.w) * w });
 		float* o = tr + i * 7; o[0] = pa[i].x + (a[0] - pa[i].x) * w; o[1] = pa[i].y + (a[1] - pa[i].y) * w; o[2] = pa[i].z + (a[2] - pa[i].z) * w; o[3] = qb.x; o[4] = qb.y; o[5] = qb.z; o[6] = qb.w;
 	}
-	Drive(s, tr);
+	DriveTurns(s, tr);
 	return true;
 }
 static void LivingTick() {

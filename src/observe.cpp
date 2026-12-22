@@ -593,7 +593,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 		real[i].v = mulMTV(s.rootW.R, V3{ l[0], l[1], l[2] }) * toM - cross(real[i].w, arm[i]);
 	}
 	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? DramaPush(g_x.drama) : 1.0f;
-	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm;
+	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
@@ -603,7 +603,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	if (stepped > 0 && !first) {
 		float st[21 * 13]; bool ok = true;
 		for (int i = 0; i < 21; i++) { const CouplePart& a = sim[i]; float* o = st + i * 13; const float v[13] = { a.p.x, a.p.y, a.p.z, a.q.x, a.q.y, a.q.z, a.q.w, a.v.x, a.v.y, a.v.z, a.w.x, a.w.y, a.w.z }; memcpy(o, v, sizeof v); for (float f : v) ok = ok && std::isfinite(f); }
-		if (ok && s.couple.moved != moved0) { Relocate(s, st); s.resyncs++; static int said = 0; if (said++ < 30) Log("observe[%u]: the two bodies are %.0f units apart (worst part %d, %.0f units) after %.1f s, the simulation goes on from the game's: pelvis z %.2f, the simulation's was %.2f", s.id, err * S / kUnit, wp, worst * S / kUnit, s.simTime, p[0].z, s.tr[2]); }
+		if (ok && s.couple.moved != moved0) { Relocate(s, st); for (int i = 0; i < 21; i++) { s.prev[i * 3] = sim[i].p.x; s.prev[i * 3 + 1] = sim[i].p.y; s.prev[i * 3 + 2] = sim[i].p.z; } s.resyncs++; static int said = 0; if (said++ < 30) Log("observe[%u]: the two bodies are %.0f units apart (worst part %d, %.0f units) after %.1f s, the simulation goes on from the game's: pelvis z %.2f, the simulation's was %.2f", s.id, err * S / kUnit, wp, worst * S / kUnit, s.simTime, p[0].z, s.tr[2]); }
 		else if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
 	}
 	s.nWritten = n; s.driveErr = err * S / kUnit; s.driveMaxErr = worst * S / kUnit; s.driveWorstPart = wp; if (s.firstErr < 0) s.firstErr = s.driveErr;
@@ -925,7 +925,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		}
 		if (s.verbose) Log("observe[%u]: reaction: thrown (chest speed %.1f m/s)", s.id, chestSpeed);
 	} else if (willBalance) {                                                                  // dying but not thrown: stay on its feet and stumble for a moment, then give up
-		s.balanceFor = (headless ? g_x.headlessSeconds : g_balanceSeconds * regionMul) * (0.7f + 0.6f * rr) * DramaTime(g_x.drama); s.balanceT = 0; s.throes = !headless && !gut && Rnd01() < g_x.throesChance;
+		s.balanceFor = headless ? g_x.headlessSeconds * (0.7f + 0.6f * rr) : g_balanceSeconds * regionMul * (0.7f + 0.6f * rr) * DramaTime(g_x.drama); s.balanceT = 0; s.throes = !headless && !gut && Rnd01() < g_x.throesChance;
 		if (headless) Log("observe[%u]: headless, stays up for about %.1f s", s.id, s.balanceFor); s.relaxed = false;
 		g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", (float)g_balanceSteps);
 		health = g_balanceHealth; s.balancing = true;                                             // 100 or more keeps the body upright until we tell it to relax
@@ -1166,7 +1166,7 @@ static bool Step(Session& s) {
 			if (s.balanceT >= s.balanceFor || g_api->nm_agent_has_fallen(s.agent)) {
 				s.relaxed = true;
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
-				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", g_balanceFall); g_api->nm_msg_send(s.agent, s.world);
+				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
 				if (s.throes && s.kind == 0 && !s.headGone) Throes(s, 0.9f + 0.4f * Rnd01());
 				if (s.verbose) Log("observe[%u]: out of strength after %.1f s, going down", s.id, s.balanceT);
 			}
@@ -1186,7 +1186,7 @@ static bool Step(Session& s) {
 		if (s.mode == 1) {
 			if ((s.frame & 3) == 0) { const unsigned m = HiddenMask(s) | LimbPartMask(ActorDismemberFlags(s.actor)); if (m & ~s.hiddenMask) { s.hiddenMask |= m; PruneCutOff(s); Log("observe[%u]: part(s) %06X cut off, no longer driven: the game's bodies for them are left alone", s.id, m); } }
 			if (s.balancing && !s.headGone && (s.frame & 3) == 0 && (s.hiddenMask & HeadMask())) {
-				if (!s.relaxed && g_x.headlessSeconds > 0 && Rnd01() < g_x.headlessChance) { s.headGone = true; s.throes = false; s.balanceFor = std::min(s.balanceFor, s.balanceT + g_x.headlessSeconds * (0.7f + 0.6f * Rnd01()) * DramaTime(g_x.drama)); Log("observe[%u]: head cut off, stays up for another %.1f s", s.id, s.balanceFor - s.balanceT); } else {   // the head was just shot off: no more balancing
+				if (!s.relaxed && g_x.headlessSeconds > 0 && Rnd01() < g_x.headlessChance) { s.headGone = true; s.throes = false; s.balanceFor = std::min(s.balanceFor, s.balanceT + g_x.headlessSeconds * (0.7f + 0.6f * Rnd01())); s.tl.clear(); s.tlNext = 0; Log("observe[%u]: head cut off, stays up for another %.1f s", s.id, s.balanceFor - s.balanceT); } else {   // the head was just shot off: no more balancing
 				s.headGone = true; s.balancing = false; s.relaxed = true; s.tl.clear(); s.tlNext = 0;
 				const float at[3] = { s.tr[70], s.tr[71], s.tr[72] }, dir[3] = { 0, 0, 0 }; g_api->nm_agent_task_shot(s.agent, s.world, nullptr, 10, at, dir, g_shotHealth);
 				Log("observe[%u]: head cut off, collapsing", s.id);
@@ -1414,14 +1414,16 @@ void ObserveTick() {
 	static unsigned gsTick = 0; if (g_gsDirty && ++gsTick % 30 == 0) { if (ApplyGameSettings()) g_gsDirty = false; }
 	g_frameMs = 0; g_driven = 0; for (Session* a : g_active) if (a->mode == 1 && !a->dbodies.empty()) g_driven++;
 	for (size_t i = 0; i < g_active.size();) {
-		const double s0 = NowMs(); const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
-		g_frameMs += c; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
+		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
+		if (!starting) g_frameMs += c; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
 		if (keep) { i++; continue; }
 		PerfLog(*g_active[i]); Free(g_active[i]); delete g_active[i]; g_active.erase(g_active.begin() + i);
 	}
 	if (g_x.frameBudgetMs > 0) {                                                                   // over budget: step slower, back up when there is room again
 		if (g_active.empty()) g_lodScale = 1.0f;
-		else if (g_frameMs > g_x.frameBudgetMs) g_lodScale = std::max(0.25f, g_lodScale * 0.95f);
+		static double avg = 0; avg += (g_frameMs - avg) * 0.1;
+		if (g_active.empty()) avg = 0;
+		else if (avg > g_x.frameBudgetMs) g_lodScale = std::max(0.25f, g_lodScale * 0.95f);
 		else g_lodScale = std::min(1.0f, g_lodScale * 1.02f);
 	}
 }

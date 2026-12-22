@@ -11,12 +11,13 @@ struct CoupleCfg {
 	float backTurn = 0.5f;                            // share of that for rotations
 	float slack = 0.02f;                              // distance that is left alone (m)
 	float give = 0.1f;                                // share of the push left right after the whole body was knocked (it ran into a wall), so it bounces off instead of being pressed on
+	float lostFor = 0.3f, lostGap = 1.0f;             // ... once they have been that far apart this long (s), and not again within lostGap (s): moving it is a jolt, so not every few frames
 	float lost = 0.35f;                               // mean distance (m) from which Delirium is simply put where the real body is (nobody sees it); the push fades before that
 	float calm = 0.2f;                                // share of the push left once a limp body hardly moves
 };
 struct CoupleBody {                                   // 21 parts, metres, the actor's root frame
 	int parent[21]; V3 toParentJoint[21], toJoint[21];   // the joint with the parent, in the parent's frame and in the part's own
-	float apart = 0; int moved = 0;                   // how long they have been that far apart (s); times it was put back
+	float apart = 0, since = 99; int moved = 0;                   // how long they have been that far apart (s); times it was put back
 	float strength = 1.0f; V3 expect[21]; bool known = false;   // the speed each body should have had by now, had nothing got in its way
 };
 struct CouplePart { V3 p, v, w; Q q; };

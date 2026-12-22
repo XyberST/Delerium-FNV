@@ -34,13 +34,13 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 			sim[i].v = s.v + (v0 - s.v) * f; sim[i].w = s.w + (w0 - s.w) * (f * c.backTurn);
 		}
 	}
-	b.apart = c.lost > 0 && mean > c.lost ? b.apart + dt : 0.0f;
-	if (pull && b.apart > 0.05f) {                                  // lost: it goes on from the real body, at the real body's speed
+	b.apart = c.lost > 0 && mean > c.lost ? b.apart + dt : 0.0f; b.since += dt;
+	if (pull && b.apart > c.lostFor && b.since > c.lostGap) {                                  // lost: it goes on from the real body, at the real body's speed
 		for (int i = 0; i < 21; i++) {
 			int k1 = i; if (!has[i]) { float bd = 1e9f; for (int j = 0; j < 21; j++) if (has[j]) { const float d = len(real[j].p - real[i].p); if (d < bd) { bd = d; k1 = j; } } }
 			sim[i].p = real[i].p; sim[i].q = real[i].q; sim[i].w = real[k1].w; sim[i].v = real[k1].v + cross(real[k1].w, real[i].p - real[k1].p);
 		}
-		b.apart = 0; b.moved++;
+		b.apart = 0; b.since = 0; b.moved++;
 	} else if (pull) {
 		for (int i = 0; i < 21; i++) if (!has[i]) {                // parts the game has no body for (the pelvis among them) go along with their neighbours
 			V3 tr{ 0, 0, 0 }, tv{ 0, 0, 0 }, tw{ 0, 0, 0 }; int m = 0;

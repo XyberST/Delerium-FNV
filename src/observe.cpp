@@ -786,7 +786,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	if (s.verbose) Log("observe[%u]: start speeds from %s (%d bodies)", s.id, spun[0] ? "the game's bodies" : "the bones", nb);
 	for (int i = 0; i < 21; i++) vMean = vMean + rv[i] * (1.0f / 21.0f);
-	const bool blast = (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
+	uint32_t pl0 = 0; const bool me = Rd(0x011DEA3C, &pl0, 4) && pl0 == s.actor;
+	const bool blast = (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && !me && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
 	if (!s.knock) {                                                                            // a bullet pushes a body over, it does not send it spinning through the air
 		V3 c{ 0, 0, 0 }, L{ 0, 0, 0 }, mv{ 0, 0, 0 }; float M = 0, I = 0, pm[21];
 		for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + rv[i] * pm[i]; }
@@ -892,7 +893,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	float health = g_shotHealth;                                                              // 'fatal' by default: the body collapses at once
 	const float rr = Rnd01();
-	const bool airborne = !drowning && g_x.fall && s.floorDrop > 0.0f && !s.headGone;                          // shot in the air, or thrown off a ledge
+	const bool airborne = !drowning && g_x.fall && s.floorDrop > 0.0f && !s.headGone && (!isPlayer || vMean.z < -2.0f);   // the player's floor reading is not to be trusted on its own (it said 7 m on flat ground)                          // shot in the air, or thrown off a ledge
 	const bool burning = !airborne && g_x.burn && willBalance && (s.nodeBurn || s.hitFire || (g_x.burnByDamageTicks && s.dotCount >= g_x.dotTicks && !located && chestSpeed < 0.8f));   // three hits in a row are also just three bullets: burning to death comes without a kick
 	const bool shocked = !airborne && !burning && g_x.shock && willBalance && (s.nodeShock || s.hitShock);
 	const bool thrown = !airborne && !burning && !shocked && g_x.explosion && !s.headGone && (s.knock ? s.knockState == 1 : (regionMul > 0.0f && chestSpeed > g_balanceMaxSpeed));
@@ -1218,6 +1219,13 @@ static bool Step(Session& s) {
 				}
 			}
 			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else DriveBodies(s, s.tr);
+			if (s.coupled && s.frame > 10 && s.kind != 3) {                                               // a runaway: the body shoots off (seen once: the player's corpse rising 50 m). Stop it dead and give it back to the game
+				float c3[3], v3[3]; const bool got = g_api->nm_agent_get_com(s.agent, c3, v3) >= 0; const float up = got ? v3[2] : 0, sp = got ? std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2]) : 0;
+				if (s.realFast > 40.0f || up > 8.0f || sp > 30.0f) {
+					const float z[3] = { 0, 0, 0 }; for (auto& d : s.dbodies) GameSetBodyVelocity(d.body, z, z);
+					s.endWhy = "running away"; Log("observe[%u]: the body is running away (fastest game body %.1f m/s, simulation %.1f m/s, %.1f m/s upwards): stopped and left to the game", s.id, s.realFast, sp, up); Free(&s); return false;
+				}
+			}
 			if (s.coupled) {                                                                              // should not happen: something carried the body off (a teleport)
 				if (s.frame > 8 && s.driveErr > 110.0f && s.rt - s.lastResync > 0.5f) { ResyncAgent(s); s.lastResync = s.rt; s.resyncs++; static int said = 0; if (said++ < 12) Log("observe[%u]: the two bodies are %.0f units apart, simulation moved to the game's", s.id, s.driveErr); }
 			} else if (g_x.resync && s.frame > 8) {                                                               // held back by geometry the simulation does not know: move it to where the bodies are

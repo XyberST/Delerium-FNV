@@ -1450,6 +1450,51 @@ static void PlayerWatch() {
 			(int)(dt / 1000), root, bodies, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], others, (long)g_plDmg);
 	}
 }
+// ---- living NPCs: the upper body flinches from a hit, on top of the animation
+struct Flinch { uint32_t actor; DWORD t0; V3 axis; float amp; };
+static std::vector<Flinch> g_flinch;
+static void FlinchBone(uint32_t n, const float* D) {                      // turn a bone about its own pivot by the world rotation D
+	WorldXform l, pw; const uint32_t par = NodeParent(n); if (!par || !NodeLocal(n, l) || !NodeWorld(par, pw)) return;
+	float W[9], W2[9]; mulMM(pw.R, l.R, W); mulMM(D, W, W2); mulMTM(pw.R, W2, l.R); NodeWriteLocal(n, l);
+}
+static void UpdateBelow(uint32_t top) {                                   // world transforms from top down, from the (changed) locals
+	WorldXform pw; const uint32_t par = NodeParent(top); if (!par || !NodeWorld(par, pw)) return;
+	std::deque<std::pair<uint32_t, WorldXform>> q; q.push_back({ top, pw }); unsigned n = 0;
+	while (!q.empty() && n < 400) {
+		auto [c, p] = q.front(); q.pop_front(); WorldXform l; if (!NodeLocal(c, l)) continue;
+		WorldXform w{}; mulMM(p.R, l.R, w.R); w.S = p.S * l.S; V3 t = mulMV(p.R, V3{ l.T[0], l.T[1], l.T[2] } * p.S); w.T[0] = p.T[0] + t.x; w.T[1] = p.T[1] + t.y; w.T[2] = p.T[2] + t.z;
+		if (!NodeWriteWorld(c, w)) continue; n++;
+		std::vector<uint32_t> kids; if (NodeIsPlainNode(c) && NodeChildren(c, kids)) for (uint32_t k : kids) q.push_back({ k, w });
+	}
+}
+static void LivingTick() {
+	static LONG seen = 0; const LONG top = g_dmgN; const DWORD now = GetTickCount(); uint32_t pl = 0; Rd(0x011DEA3C, &pl, 4);
+	if (top - seen > 64) seen = top - 64;
+	for (; seen < top; seen++) {
+		const uint32_t a = (uint32_t)g_dmgActor[seen & 63]; uint32_t ls = 9; if (!a || a == pl || !Rd(a + 0x108, &ls, 4) || ls != 0) continue;
+		if (g_x.flinchRange > 0) { const float d = DistToPlayer(a); if (d < 0 || d > g_x.flinchRange) continue; }
+		float ap[3], vp[3]; if (!AttackerPos(a, ap) || !Rd(a + 0x30, vp, 12)) continue;
+		V3 dir{ vp[0] - ap[0], vp[1] - ap[1], 0 }; const float l = len(dir); if (l < 1.0f) continue; dir = dir * (1.0f / l);
+		const V3 axis = cross(V3{ 0, 0, 1 }, dir);                                // bends away from the shooter
+		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01());
+		bool found = false; for (auto& f : g_flinch) if (f.actor == a) { f.t0 = now; f.axis = axis; f.amp = std::min(f.amp * 0.5f + amp, amp * 1.6f); found = true; }
+		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
+		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);
+	}
+	for (size_t i = 0; i < g_flinch.size();) {
+		Flinch& f = g_flinch[i]; const float t = (now - f.t0) * 0.001f, T = std::max(0.2f, g_x.flinchSeconds);
+		uint32_t ls = 9; if (t > T * 1.5f || !Rd(f.actor + 0x108, &ls, 4) || ls != 0) { g_flinch.erase(g_flinch.begin() + i); continue; }
+		const float w = 6.2832f * 1.3f / T, k = std::exp(-4.0f * t / T) * std::sin(w * t);   // a quick kick out, then a damped swing back
+		const uint32_t root = ActorRoot(f.actor); if (!root) { i++; continue; }
+		auto bones = CollectBones(root); const char* names[3] = { "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck1" }; const float share[3] = { 0.35f, 0.4f, 0.25f }; uint32_t first = 0;
+		for (int b = 0; b < 3; b++) {
+			auto it = bones.find(names[b]); if (it == bones.end()) continue; if (!first) first = it->second;
+			const float ang = f.amp * k * share[b], s = std::sin(ang * 0.5f); float D[9]; toMat(Q{ f.axis.x * s, f.axis.y * s, f.axis.z * s, std::cos(ang * 0.5f) }, D); FlinchBone(it->second, D);
+		}
+		if (first) UpdateBelow(first);
+		i++;
+	}
+}
 void ObserveTick() {
 	if (!g_enabled) return;
 	const double t0 = NowMs();
@@ -1466,6 +1511,7 @@ void ObserveTick() {
 		}
 	}
 	PollReloadKey();
+	if (g_x.flinch) LivingTick();
 	if (g_x.playerDeath) PlayerWatch();
 	KnockWatch();
 	while (g_qr != g_qw) { uint32_t a = (uint32_t)g_q[g_qr & 15]; g_qr++; Begin(a); }

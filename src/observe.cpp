@@ -19,6 +19,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -1467,6 +1468,72 @@ static void UpdateBelow(uint32_t top) {                                   // wor
 		std::vector<uint32_t> kids; if (NodeIsPlainNode(c) && NodeChildren(c, kids)) for (uint32_t k : kids) q.push_back({ k, w });
 	}
 }
+// A crippled limb: the visible body stumbles with Delirium for a moment, then blends back into the animation.
+struct Stagger { Session* s = nullptr; float t = 0, T = 1.5f; int limb = 0; LARGE_INTEGER last{}; };
+static std::vector<Stagger> g_stag;
+static std::map<uint32_t, std::array<float, 4>> g_limbs;                  // last limb conditions seen: left arm, right arm, left leg, right leg
+static bool LimbConditions(uint32_t actor, float out[4]) {
+	uint32_t av = actor + 0xA4, vt = 0; if (!Rd(av, &vt, 4) || (vt != 0x10869A4 && vt != 0x1086FE4)) return false;   // ActorValueOwner of a Character or Creature
+	typedef float(__thiscall* GetAV)(void*, uint32_t); GetAV f = nullptr; if (!Rd(vt + 12, &f, 4) || !f) return false;
+	for (int i = 0; i < 4; i++) out[i] = f((void*)av, 27 + i);                // LeftAttack, RightAttack, LeftMobility, RightMobility condition
+	return true;
+}
+static bool StartStagger(uint32_t actor, int limb, V3 pushW) {
+	if ((int)g_stag.size() >= g_x.maxStaggers || !g_rig.ok || !g_api || !g_fit) return false;
+	for (auto& g : g_stag) if (g.s->actor == actor) return false;
+	for (Session* a : g_active) if (a->actor == actor) return false;
+	uint32_t vt = 0; if (!Rd(actor, &vt, 4) || vt != 0x1086A6C) return false;                     // people only for now
+	Session* s = new Session(); s->actor = actor; s->root = ActorRoot(actor);
+	if (!s->root || !NodeWorld(s->root, s->rootW)) { delete s; return false; }
+	auto bones = CollectBones(s->root);
+	auto find = [&](const std::string& n) -> uint32_t { auto it = bones.find(n); return it == bones.end() ? 0 : it->second; };
+	for (int i = 0; i < 21; i++) { s->bone[i] = find(g_rig.part[i].ref); s->boneA[i] = find(g_rig.part[i].jointA); s->boneB[i] = find(g_rig.part[i].jointB); if (!s->bone[i] || !s->boneA[i] || !s->boneB[i]) { delete s; return false; } }
+	for (int i = 0; i < 21; i++) {
+		if (!g_rig.part[i].write) continue; uint32_t n = s->bone[i]; if (s->rotPart.count(n)) continue; s->rotPart[n] = i; int pp = i;
+		for (int j = 0; j < 21; j++) if (g_rig.part[j].ref == g_rig.part[i].ref && g_rig.part[j].jointA == g_rig.part[j].jointB) { pp = j; break; }
+		s->posPart[n] = pp; s->order.push_back(n);
+	}
+	std::stable_sort(s->order.begin(), s->order.end(), [](uint32_t a, uint32_t b) { return Depth(a) < Depth(b); });
+	V3 p[21]; Q q[21]; if (!CapturePose(*s, p, q)) { delete s; return false; }
+	s->world = g_api->nm_world_create(); const float floorZ = std::min(p[3].z, p[6].z) - 0.045f; g_api->nm_world_add_floor(s->world, 0, 0, floorZ, 15.0f);
+	const float zero[3] = { 0, 0, 0 }; s->agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
+	if (!s->agent || !s->world) { Free(s); delete s; return false; }
+	g_api->nm_agent_set_mode(s->agent, NM_MODE_LEAD);
+	const V3 push = mulMTV(s->rootW.R, pushW); float st[21 * 13], zp[21 * 7];
+	const int leg = limb == 2 ? 2 : limb == 3 ? 5 : -1, arm = limb == 0 ? 15 : limb == 1 ? 19 : -1, hitPart = leg >= 0 ? leg : arm;
+	for (int i = 0; i < 21; i++) {
+		V3 v = push * (i == hitPart ? 2.5f : 1.0f); float* o = st + i * 13; const float a[13] = { p[i].x, p[i].y, p[i].z, q[i].x, q[i].y, q[i].z, q[i].w, v.x, v.y, v.z, 0, 0, 0 }; memcpy(o, a, sizeof a);
+		float* z = zp + i * 7; z[0] = p[i].x; z[1] = p[i].y; z[2] = p[i].z; z[3] = q[i].x; z[4] = q[i].y; z[5] = q[i].z; z[6] = q[i].w;
+	}
+	g_api->nm_agent_set_part_states(s->agent, st, 21); g_api->nm_agent_set_zero_pose(s->agent, zp, 21);
+	const float pl = len(push); const float at[3] = { p[hitPart].x, p[hitPart].y, p[hitPart].z }, dir[3] = { pl > 0.01f ? push.x / pl : 0, pl > 0.01f ? push.y / pl : 0, 0 };
+	g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", 6.0f); g_api->nm_set_task_param("NMShot_Standing", "*", "shotLeanAmount", 0.2f); g_api->nm_set_task_param("NMShot_Standing", "*", "shotUprightStiffness", 6.0f);   // a living body keeps its feet (read when the task starts)
+	g_api->nm_agent_task_shot(s->agent, s->world, nullptr, hitPart, at, dir, g_balanceHealth);        // stays on its feet: the game decides when it is down, not us
+	{ DramaParam dp[16]; const int n = DramaParams(g_x.drama, dp); for (int k = 0; k < n; k++) g_api->nm_set_task_param("NMShot_Standing", "*", dp[k].name, dp[k].value); g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", (float)g_balanceSteps); }   // the death reactions' own values back
+	g_api->nm_msg_begin(s->agent, "injury"); g_api->nm_msg_set_int(s->agent, "part", hitPart); g_api->nm_msg_set_float(s->agent, "amount", leg >= 0 ? 0.6f : 1.0f); g_api->nm_msg_send(s->agent, s->world);
+	Stagger g; g.s = s; g.limb = limb; g.T = std::max(0.6f, g_x.staggerSeconds) * (0.85f + 0.3f * Rnd01()); QueryPerformanceCounter(&g.last); g_stag.push_back(g);
+	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (said++ < 20) Log("living: actor %08X's %s crippled: Delirium stagger for %.1f s", actor, names[limb], g.T);
+	return true;
+}
+static bool StepStagger(Stagger& g) {
+	Session& s = *g.s; uint32_t ls = 9;
+	if (!Rd(s.actor + 0x108, &ls, 4) || ls != 0 || ActorRoot(s.actor) != s.root) return false;                // died (the death code takes over) or unloaded
+	LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f); const float dt = GameDt((float)((double)(c.QuadPart - g.last.QuadPart) / (double)f.QuadPart)); g.last = c;
+	g.t += dt; if (g.t >= g.T) return false;
+	V3 pa[21]; Q qa[21]; if (!CapturePose(s, pa, qa)) return false;                                          // this frame's animated pose
+	WorldXform rw; if (NodeWorld(s.root, rw)) { const float dx = rw.T[0] - s.rootW.T[0], dy = rw.T[1] - s.rootW.T[1]; if (dx * dx + dy * dy > 60.0f * 60.0f && g.t < g.T - 0.3f) g.t = g.T - 0.3f; }   // it walked off: blend out now
+	if (g_api->nm_agent_step(s.agent, s.world, dt) < 0 || g_api->nm_agent_get_part_transforms(s.agent, s.tr, 21) < 0) return false;
+	const float in = std::min(1.0f, g.t / 0.08f), out = std::min(1.0f, (g.T - g.t) / 0.35f), w = std::min(in, out) * std::min(in, out) * (3 - 2 * std::min(in, out));
+	{ const float dx = s.tr[0] - pa[0].x, dy = s.tr[1] - pa[0].y, d = std::sqrt(dx * dx + dy * dy), lim = 0.3f; if (d > lim) { const float k = (d - lim) / d; for (int i = 0; i < 21; i++) { s.tr[i * 7] -= dx * k; s.tr[i * 7 + 1] -= dy * k; } } }   // the visible body never strays far from where the NPC really is
+	float tr[21 * 7];
+	for (int i = 0; i < 21; i++) {
+		const float* a = s.tr + i * 7; Q qd = norm(Q{ a[3], a[4], a[5], a[6] }); Q qn = qa[i]; if (qd.x * qn.x + qd.y * qn.y + qd.z * qn.z + qd.w * qn.w < 0) qd = { -qd.x, -qd.y, -qd.z, -qd.w };
+		const Q qb = norm(Q{ qn.x + (qd.x - qn.x) * w, qn.y + (qd.y - qn.y) * w, qn.z + (qd.z - qn.z) * w, qn.w + (qd.w - qn.w) * w });
+		float* o = tr + i * 7; o[0] = pa[i].x + (a[0] - pa[i].x) * w; o[1] = pa[i].y + (a[1] - pa[i].y) * w; o[2] = pa[i].z + (a[2] - pa[i].z) * w; o[3] = qb.x; o[4] = qb.y; o[5] = qb.z; o[6] = qb.w;
+	}
+	Drive(s, tr);
+	return true;
+}
 static void LivingTick() {
 	static LONG seen = 0; const LONG top = g_dmgN; const DWORD now = GetTickCount(); uint32_t pl = 0; Rd(0x011DEA3C, &pl, 4);
 	if (top - seen > 64) seen = top - 64;
@@ -1475,12 +1542,16 @@ static void LivingTick() {
 		if (g_x.flinchRange > 0) { const float d = DistToPlayer(a); if (d < 0 || d > g_x.flinchRange) continue; }
 		float ap[3], vp[3]; if (!AttackerPos(a, ap) || !Rd(a + 0x30, vp, 12)) continue;
 		V3 dir{ vp[0] - ap[0], vp[1] - ap[1], 0 }; const float l = len(dir); if (l < 1.0f) continue; dir = dir * (1.0f / l);
+		if (g_x.crippleStagger) { float c[4]; if (LimbConditions(a, c)) { auto it = g_limbs.find(a); int hit = -1; if (it != g_limbs.end()) for (int k = 0; k < 4; k++) if (it->second[k] > 0 && c[k] <= 0) hit = k; if (g_limbs.size() > 300) g_limbs.clear(); g_limbs[a] = { c[0], c[1], c[2], c[3] }; if (hit >= 0 && StartStagger(a, hit, dir * g_x.staggerPush)) continue; } }
+		bool busy = false; for (auto& g : g_stag) if (g.s->actor == a) busy = true; if (busy) continue;
+		if (!g_x.flinch) continue;
 		const V3 axis = cross(V3{ 0, 0, 1 }, dir);                                // bends away from the shooter
 		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01());
 		bool found = false; for (auto& f : g_flinch) if (f.actor == a) { f.t0 = now; f.axis = axis; f.amp = std::min(f.amp * 0.5f + amp, amp * 1.6f); found = true; }
 		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
 		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);
 	}
+	for (size_t i = 0; i < g_stag.size();) { if (StepStagger(g_stag[i])) { i++; continue; } Free(g_stag[i].s); delete g_stag[i].s; g_stag.erase(g_stag.begin() + i); }
 	for (size_t i = 0; i < g_flinch.size();) {
 		Flinch& f = g_flinch[i]; const float t = (now - f.t0) * 0.001f, T = std::max(0.2f, g_x.flinchSeconds);
 		uint32_t ls = 9; if (t > T * 1.5f || !Rd(f.actor + 0x108, &ls, 4) || ls != 0) { g_flinch.erase(g_flinch.begin() + i); continue; }
@@ -1511,7 +1582,7 @@ void ObserveTick() {
 		}
 	}
 	PollReloadKey();
-	if (g_x.flinch) LivingTick();
+	if (g_x.flinch || g_x.crippleStagger) LivingTick();
 	if (g_x.playerDeath) PlayerWatch();
 	KnockWatch();
 	while (g_qr != g_qw) { uint32_t a = (uint32_t)g_q[g_qr & 15]; g_qr++; Begin(a); }

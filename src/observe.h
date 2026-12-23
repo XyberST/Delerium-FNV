@@ -63,6 +63,7 @@ struct ExtraCfg {
 	float largeScale = 1.2f;             // leg bone length relative to the player's above which an actor counts as large
 	float impulseAll = 1.0f, impulseBullet = 1.0f, impulseMelee = 1.0f, impulseExplosion = 1.0f, impulseKnock = 1.0f, impulseOther = 1.0f;   // multipliers on the motion the game gives a body when it dies or is knocked down
 	float tripSpeed = 3.0f, tripChance = 0.8f, heavyKick = 4.5f, kneesChance = 0.25f, grabChance = 0.6f, grabReach = 0.9f, crawlChance = 0.15f;   // tumbling forward when shot running; a hard-hitting shot knocks the body off its feet; dropping to the knees; reaching for a wall; crawling
+	bool staggerOverlay = false; float staggerDown = 1.2f;   // the old way (a pose laid over the animation) instead of a real ragdoll; how long it stays down after the stagger
 	bool crippleStagger = true; float staggerSeconds = 1.5f, staggerPush = 0.4f; int maxStaggers = 3;   // a crippled limb: a short Delirium stumble on the visible body, blended back into the animation
 	bool flinch = true; float flinchDegrees = 22.0f, flinchSeconds = 0.7f, flinchRange = 3000.0f;   // living NPCs: the upper body is knocked back by a hit and springs back (a physics layer on top of the animation)
 	bool fetalAgony = true, holdGut = true;      // knocked-down / unconscious actors curl up, kick their legs and hold their gut
@@ -105,3 +106,6 @@ struct ExtraCfg {
 void ObserveSetExtra(const ExtraCfg& c);
 // ReloadKey: virtual-key code; pressing it while the game is in front calls fn (0 = no hot key).
 void ObserveSetReloadHook(void (*fn)(), int vk);
+
+#include "nvse_min.h"
+extern NVSEConsoleInterface* g_console;

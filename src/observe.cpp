@@ -331,6 +331,7 @@ static float BodyRatio(uint32_t actor) {
 	static float base = -1.0f; if (base <= 0) { uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl) base = LegLength(pl); }
 	if (base <= 0) return -1.0f; const float l = LegLength(actor); return l > 0 ? l / base : -1.0f;
 }
+static bool CripFor(uint32_t actor, int& part, V3& dirW);
 static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool needDyn = false) {
 	const double b0 = NowMs();
 	DWORD now = GetTickCount();
@@ -875,7 +876,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
 	const bool heavy = !headless && !s.knock && !isPlayer && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick && (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12);   // a shotgun or a big rifle: off its feet
-	const bool willBalance = !heavy && (headless || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
+	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
+	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
 	const bool trip = willBalance && !headless && !s.knock && g_x.tripChance > 0 && s.runSpeed > g_x.tripSpeed && Rnd01() < g_x.tripChance;
 	const float bf = trip ? 1.0f : willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
@@ -932,6 +934,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			if (l > 1.0f) { V3 rd = mulMTV(s.rootW.R, V3{ dx / l, dy / l, 0.0f }); const float rl = len(rd); if (rl > 0.01f) { dir[0] = rd.x / rl; dir[1] = rd.y / rl; dir[2] = rd.z / rl; if (s.verbose) Log("observe[%u]: staggering away from the attacker", s.id); } }
 		}
 	}
+	if (crip) { hitPart = cripPart; located = true; const V3 rd = mulMTV(s.rootW.R, cripDirW); const float rl = len(rd); if (rl > 0.01f) { dir[0] = rd.x / rl; dir[1] = rd.y / rl; dir[2] = 0; } }
 	float health = g_shotHealth;                                                              // 'fatal' by default: the body collapses at once
 	const float rr = Rnd01();
 	const bool airborne = !drowning && g_x.fall && s.floorDrop > 0.0f && !s.headGone && (!isPlayer || vMean.z < -2.0f);   // the player's floor reading is not to be trusted on its own (it said 7 m on flat ground)                          // shot in the air, or thrown off a ledge
@@ -969,6 +972,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	} else if (willBalance) {                                                                  // dying but not thrown: stay on its feet and stumble for a moment, then give up
 		s.balanceFor = headless ? g_x.headlessSeconds * (0.7f + 0.6f * rr) : g_balanceSeconds * regionMul * (0.7f + 0.6f * rr) * DramaTime(g_x.drama); s.balanceT = 0; s.throes = !headless && !gut && Rnd01() < g_x.throesChance;
 		if (headless) Log("observe[%u]: headless, stays up for about %.1f s", s.id, s.balanceFor); s.relaxed = false;
+		if (crip) { s.balanceFor = g_x.staggerSeconds * (0.85f + 0.3f * rr); s.throes = false; Log("observe[%u]: crippled, staggering on it for %.1f s before going down", s.id, s.balanceFor); }
 		g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", (float)g_balanceSteps);
 		health = g_balanceHealth; s.balancing = true;                                             // 100 or more keeps the body upright until we tell it to relax
 		if (!g_balancePush) { dir[0] = dir[1] = dir[2] = 0.0f; }
@@ -1001,6 +1005,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		Log("observe[%u]: heavy hit (kick %.1f m/s): knocked off its feet", s.id, s.rawKick);
 	} else if (s.verbose && g_balance) Log("observe[%u]: no balancing (%s, chest speed %.1f m/s)", s.id, s.headGone ? "head is gone" : (s.legGone ? "a leg is cut off" : (regionMul <= 0.0f ? "hit in the head" : "thrown too hard")), chestSpeed);
 	if (!skipShot) g_api->nm_agent_task_shot(s.agent, s.world, nullptr, hitPart, at, dir, health);
+	if (crip) { g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", hitPart); g_api->nm_msg_set_float(s.agent, "amount", hitPart <= 6 ? 0.8f : 1.0f); g_api->nm_msg_send(s.agent, s.world); }
 	const double T3 = NowMs(); s.stageMs[0] = T1 - T0; s.stageMs[1] = T2 - T1; s.stageMs[2] = T3 - T2;
 	if (s.knock && g_x.knockAgony && (s.knockState != 3 || g_x.knockOutAgony)) { float lastT = 0; for (const auto& e : s.tl) lastT = std::max(lastT, e.t); s.tl.push_back({ s.tl.empty() ? 1.0f : lastT + 0.15f, A_AGONY_NEXT, 0 }); if (s.verbose) Log("observe[%u]: will keep fumbling on the floor until the game gets it up", s.id); }
 	s.last = c; s.frame = 0; s.phase = 2;
@@ -1471,7 +1476,34 @@ static void UpdateBelow(uint32_t top) {                                   // wor
 // A crippled limb: the visible body stumbles with Delirium for a moment, then blends back into the animation.
 struct Stagger { Session* s = nullptr; float t = 0, T = 1.5f; int limb = 0; LARGE_INTEGER last{}; };
 static std::vector<Stagger> g_stag;
-static std::map<uint32_t, std::array<float, 4>> g_limbs;                  // last limb conditions seen: left arm, right arm, left leg, right leg
+static std::map<uint32_t, std::array<float, 4>> g_limbs;
+NVSEConsoleInterface* g_console = nullptr;
+struct Crip { int limb; V3 dirW; DWORD t0, wake; bool begun; };
+static std::map<uint32_t, Crip> g_crip;                                   // crippled and put down as a ragdoll: wakes up at 'wake'
+static bool Unconscious(uint32_t actor, bool on) {
+	if (!g_console || !g_console->RunScriptLine) return false; uint32_t id = 0; if (!Rd(actor + 0x0C, &id, 4) || !id) return false;
+	char line[64]; sprintf_s(line, "%08X.SetUnconscious %d", id, on ? 1 : 0); return g_console->RunScriptLine(line);
+}
+static bool StartRagdollStagger(uint32_t actor, int limb, V3 dirW) {
+	if (g_crip.count(actor) || (int)g_crip.size() >= 6) return false;
+	for (Session* a : g_active) if (a->actor == actor) return false;
+	uint32_t vt = 0; if (!Rd(actor, &vt, 4) || vt != 0x1086A6C) return false;
+	if (!Unconscious(actor, true)) { static int said = 0; if (said++ < 3) Log("living: could not put actor %08X down (no console interface?)", actor); return false; }
+	const DWORD now = GetTickCount(); g_crip[actor] = { limb, dirW, now, now + (DWORD)((g_x.staggerSeconds + g_x.staggerDown) * 1000.0f), false };
+	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (said++ < 20) Log("living: actor %08X's %s crippled: ragdoll stagger", actor, names[limb]);
+	return true;
+}
+static bool CripFor(uint32_t actor, int& part, V3& dirW) { auto it = g_crip.find(actor); if (it == g_crip.end()) return false; const int L[4] = { 15, 19, 2, 5 }; part = L[it->second.limb]; dirW = it->second.dirW; return true; }
+static void CripTick() {
+	const DWORD now = GetTickCount();
+	for (auto it = g_crip.begin(); it != g_crip.end();) {
+		const uint32_t a = it->first; uint32_t ls = 9; const bool ok = Rd(a + 0x108, &ls, 4);
+		if (!ok || ls == 1 || ls == 2 || now - it->second.t0 > 15000) { it = g_crip.erase(it); continue; }            // died meanwhile: the death code has it
+		if (ls == 3 && !it->second.begun) { it->second.begun = true; bool busy = false; for (Session* s : g_active) if (s->actor == a) busy = true; if (!busy) Begin(a, true, 3); }
+		if ((int)(now - it->second.wake) >= 0) { if (ls == 3) Unconscious(a, false); it = g_crip.erase(it); continue; }
+		++it;
+	}
+}                  // last limb conditions seen: left arm, right arm, left leg, right leg
 static bool LimbConditions(uint32_t actor, float out[4]) {
 	uint32_t av = actor + 0xA4, vt = 0; if (!Rd(av, &vt, 4) || (vt != 0x10869A4 && vt != 0x1086FE4)) return false;   // ActorValueOwner of a Character or Creature
 	typedef float(__thiscall* GetAV)(void*, uint32_t); GetAV f = nullptr; if (!Rd(vt + 12, &f, 4) || !f) return false;
@@ -1565,7 +1597,7 @@ static void LivingTick() {
 		if (g_x.flinchRange > 0) { const float d = DistToPlayer(a); if (d < 0 || d > g_x.flinchRange) continue; }
 		float ap[3], vp[3]; if (!AttackerPos(a, ap) || !Rd(a + 0x30, vp, 12)) continue;
 		V3 dir{ vp[0] - ap[0], vp[1] - ap[1], 0 }; const float l = len(dir); if (l < 1.0f) continue; dir = dir * (1.0f / l);
-		if (g_x.crippleStagger) { float c[4]; if (LimbConditions(a, c)) { auto it = g_limbs.find(a); int hit = -1; if (it != g_limbs.end()) for (int k = 0; k < 4; k++) if (it->second[k] > 0 && c[k] <= 0) hit = k; if (g_limbs.size() > 300) g_limbs.clear(); g_limbs[a] = { c[0], c[1], c[2], c[3] }; if (hit >= 0 && StartStagger(a, hit, dir * g_x.staggerPush)) continue; } }
+		if (g_x.crippleStagger) { float c[4]; if (LimbConditions(a, c)) { auto it = g_limbs.find(a); int hit = -1; if (it != g_limbs.end()) for (int k = 0; k < 4; k++) if (it->second[k] > 0 && c[k] <= 0) hit = k; if (g_limbs.size() > 300) g_limbs.clear(); g_limbs[a] = { c[0], c[1], c[2], c[3] }; if (hit >= 0 && (g_x.staggerOverlay ? StartStagger(a, hit, dir * g_x.staggerPush) : StartRagdollStagger(a, hit, dir))) continue; } }
 		bool busy = false; for (auto& g : g_stag) if (g.s->actor == a) busy = true; if (busy) continue;
 		if (!g_x.flinch) continue;
 		const V3 axis = cross(V3{ 0, 0, 1 }, dir);                                // bends away from the shooter
@@ -1574,6 +1606,7 @@ static void LivingTick() {
 		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
 		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);
 	}
+	CripTick();
 	for (size_t i = 0; i < g_stag.size();) { if (StepStagger(g_stag[i])) { i++; continue; } Free(g_stag[i].s); delete g_stag[i].s; g_stag.erase(g_stag.begin() + i); }
 	for (size_t i = 0; i < g_flinch.size();) {
 		Flinch& f = g_flinch[i]; const float t = (now - f.t0) * 0.001f, T = std::max(0.2f, g_x.flinchSeconds);

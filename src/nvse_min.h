@@ -12,7 +12,8 @@ struct NVSEInterface {
 	PluginHandle (*GetPluginHandle)(void);                            // only valid during Query/Load
 	/* remaining members unused */
 };
-enum { kInterface_Messaging = 2 };
+enum { kInterface_Console = 1, kInterface_Messaging = 2 };
+struct NVSEConsoleInterface { UInt32 version; bool (*RunScriptLine)(const char* buf); bool (*RunScriptLine2)(const char* buf, void* callingRefr, bool suppressOutput); };
 struct NVSEMessagingInterface {
 	struct Message { const char* sender; UInt32 type; UInt32 dataLen; void* data; };
 	typedef void (*EventCallback)(Message* msg);

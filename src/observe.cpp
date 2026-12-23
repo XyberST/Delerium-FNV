@@ -175,7 +175,7 @@ struct Session {
 	double costSum = 0, costMax = 0, beginMs = 0, startMs = 0; unsigned costN = 0;
 	unsigned hiddenMask = 0; bool headGone = false, legGone = false, balancing = false;   // rig parts whose bones are scaled away (cut off); head among them; trying to stay on its feet
 	int mode = 0;                                               // 1 = the game's own bodies are driven by velocity; 0 = bones are written (old way)
-	CoupleBody couple; bool coupled = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
+	CoupleBody couple; bool coupled = false; bool creature = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
 	bool throes = false; int reacts = 0; float lastReact = -9;                     // struggles on the floor once it is down; the last time a bullet made the engine react
 	struct DBody { uint32_t node, body, motion; }; std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
@@ -389,7 +389,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 		for (size_t i = 0; i < dump.size(); i += 200) Log("observe[%u]: other nodes: %s", s->id, dump.substr(i, 200).c_str());
 	}
 	s->dotCount = DamageTicks(actor, (DWORD)(g_x.dotWindow * 1000.0f));
-	uint32_t cvt = 0; Rd(actor, &cvt, 4); const bool isCreature = cvt == 0x10870AC;
+	uint32_t cvt = 0; Rd(actor, &cvt, 4); const bool isCreature = cvt == 0x10870AC; s->creature = isCreature;
 	// Creatures like feral ghouls have fewer spine bones: a missing one is replaced by the nearest bone of the chain (the first part to claim a bone keeps it).
 	auto find = [&](const std::string& n) -> uint32_t {
 		auto it = bones.find(n); if (it != bones.end()) return it->second;
@@ -916,7 +916,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	s.agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
 	if (!s.agent) return false;
 	g_api->nm_agent_set_mode(s.agent, NM_MODE_LEAD);
-	if (g_x.coupling && g_driveBodies) CoupleInit(s);
+	if (g_x.coupling && g_driveBodies && (!s.creature || g_x.coupleCreatures)) CoupleInit(s);   // creatures keep the old drive unless [Drive] CoupleCreatures=1 (their ragdolls are built differently and got launched)
 	g_api->nm_agent_set_part_states(s.agent, st, 21); g_api->nm_agent_set_zero_pose(s.agent, zp, 21);
 	const double T2 = NowMs();
 	V3 chest = p[10], cv = vel[10]; float hs = std::sqrt(cv.x * cv.x + cv.y * cv.y);

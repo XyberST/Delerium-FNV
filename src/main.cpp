@@ -75,7 +75,7 @@ static void ApplyIni(const std::string& ini) {
 		auto B = [&](const char* sec, const char* key, bool d) { return GetPrivateProfileIntA(sec, key, d ? 1 : 0, ini.c_str()) != 0; };
 		x.drama = F("Reactions", "Strength", x.drama); x.headlessSeconds = F("Reactions", "HeadlessSeconds", x.headlessSeconds); x.headlessChance = F("Reactions", "HeadlessChance", x.headlessChance); x.throesChance = F("Reactions", "ThroesChance", x.throesChance); x.throesSeconds = F("Reactions", "ThroesSeconds", x.throesSeconds); x.shotEach = B("Shooting", "EachBullet", x.shotEach); x.stumbleSpeed = F("General", "StumbleSpeed", x.stumbleSpeed); x.smallScale = F("Actors", "SmallScale", x.smallScale);
 		if (g_engine.nm_set_task_param) { DramaParam p[16]; const int n = DramaParams(x.drama, p); for (int i = 0; i < n; i++) g_engine.nm_set_task_param("NMShot_Standing", "*", p[i].name, p[i].value); }   // before [EngineParams], which has the last word
-		x.coupling = B("Drive", "Coupling", x.coupling); x.couplePush = F("Drive", "Push", x.couplePush); x.couplePushAngular = F("Drive", "PushAngular", x.couplePushAngular); x.coupleBack = F("Drive", "PullBack", x.coupleBack); x.coupleGive = F("Drive", "WallGive", x.coupleGive); x.coupleCalm = F("Drive", "CalmPush", x.coupleCalm);
+		x.coupling = B("Drive", "Coupling", x.coupling); x.coupleCreatures = B("Drive", "CoupleCreatures", x.coupleCreatures); x.couplePush = F("Drive", "Push", x.couplePush); x.couplePushAngular = F("Drive", "PushAngular", x.couplePushAngular); x.coupleBack = F("Drive", "PullBack", x.coupleBack); x.coupleGive = F("Drive", "WallGive", x.coupleGive); x.coupleCalm = F("Drive", "CalmPush", x.coupleCalm);
 		x.driveTau = F("Drive", "Tau", x.driveTau); x.driveSoftAbove = F("Drive", "SoftAbove", x.driveSoftAbove); x.driveMaxCatchUp = F("Drive", "MaxCatchUp", x.driveMaxCatchUp);
 		x.driveMaxAngular = F("Drive", "MaxAngular", x.driveMaxAngular); x.fallFeed = F("Drive", "FallFeed", x.fallFeed); x.driveGiveUpDistance = F("Drive", "GiveUpDistance", x.driveGiveUpDistance); x.driveGiveUpSeconds = F("Drive", "GiveUpSeconds", x.driveGiveUpSeconds);
 		x.restSeconds = F("Timing", "RestSeconds", x.restSeconds); x.restMinSeconds = F("Timing", "RestMinSeconds", x.restMinSeconds); x.hiddenScale = F("Timing", "HiddenScale", x.hiddenScale);
@@ -134,7 +134,7 @@ __declspec(dllexport) bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInf
 __declspec(dllexport) bool NVSEPlugin_Load(const NVSEInterface* nvse) {
 	PickLogDir();
 	LogOpen((g_logDir + "\\DeliriumFNV.log").c_str());
-	Log("DeliriumFNV 0.40.1 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
+	Log("DeliriumFNV 0.41 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
 	IngameInit(const_cast<NVSEInterface*>(nvse));
 	g_console = (NVSEConsoleInterface*)nvse->QueryInterface(kInterface_Console); Log("console interface %s (version %u)", g_console ? "found" : "missing", g_console ? g_console->version : 0);
 	std::string ini = g_pluginDir + "\\DeliriumFNV.ini";

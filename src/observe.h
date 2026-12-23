@@ -64,7 +64,7 @@ struct ExtraCfg {
 	float impulseAll = 1.0f, impulseBullet = 1.0f, impulseMelee = 1.0f, impulseExplosion = 1.0f, impulseKnock = 1.0f, impulseOther = 1.0f;   // multipliers on the motion the game gives a body when it dies or is knocked down
 	float tripSpeed = 3.0f, tripChance = 0.8f, heavyKick = 4.5f, kneesChance = 0.25f, grabChance = 0.6f, grabReach = 0.9f, crawlChance = 0.15f;   // tumbling forward when shot running; a hard-hitting shot knocks the body off its feet; dropping to the knees; reaching for a wall; crawling
 	bool staggerOverlay = false; float staggerDown = 1.2f;   // the old way (a pose laid over the animation) instead of a real ragdoll; how long it stays down after the stagger
-	bool crippleStagger = true; float staggerSeconds = 1.5f, staggerPush = 0.4f; int maxStaggers = 3;   // a crippled limb: a short Delirium stumble on the visible body, blended back into the animation
+	bool crippleStagger = false; float staggerSeconds = 1.5f, staggerPush = 0.4f; int maxStaggers = 3;   // a crippled limb: a short Delirium stumble on the visible body, blended back into the animation
 	bool flinch = true; float flinchDegrees = 22.0f, flinchSeconds = 0.7f, flinchRange = 3000.0f;   // living NPCs: the upper body is knocked back by a hit and springs back (a physics layer on top of the animation)
 	bool fetalAgony = true, holdGut = true;      // knocked-down / unconscious actors curl up, kick their legs and hold their gut
 	bool drown = true; float drownDepth = 0.9f, drownSeconds = 6.0f, drownBuoyancy = 0.92f, drownDrag = 2.0f;   // actors that die in water: depth of the feet below the surface (m), struggle time, how much of gravity the water cancels, drag

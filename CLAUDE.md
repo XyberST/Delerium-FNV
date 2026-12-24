@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.42**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.43**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -64,7 +64,8 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.42 (offline tests pass, not confirmed in game yet):
+- v0.43: the weapon of a hit was never read before this (72 ragdolls, no "hit data" line): the reader took ActorHitData +0xC for the hit location and refused values over 40, but it is the weapon's skill, and Guns is 41. Layout now from JIP LN NVSE (`src/hitdata.h`), with the process's last hit (+0x240) and the shooter's held weapon (+0x114) as fallbacks. HeavyDamage 40, HeavyPush 3.5; the living flinch follows the weapon too. Not confirmed in game yet: look for "hit data" and "killed with weapon" lines.
+- v0.42 (the hitch fix is confirmed by the user's log: 7-8 ms in slices of 2 ms, StartAgent under 1 ms, one 2.6 ms):
   - Start-up hitch: nearly all of it was building the engine's collision world (`nm_world_add_mesh` + `nm_world_add_floor` index the whole mesh twice). `WorldBuild` in `observe.cpp` now reads the statics in slices during the warm-up frames and adds tiles with `nm_world_set_mesh`, nearest first, `[Performance] BuildMs` per frame. The refresh around a moving body uses it too. The log line "collision world of N triangles built in N slices" shows the cost.
   - Weapon awareness: `[Reactions] WeaponAware`, `HeavyDamage`, `ShotgunRange`, `HeavyPush`. The log line "killed with weapon" shows what was read and the power. TESObjectWEAP: damage +0xA0 (u16), type +0xF4, projectiles +0x11E (u8); form type at +4 is 0x28.
 - Known bug, left alone: in `Step`, a `//` comment swallows the `nm_msg_send` of `shotRelax` when a body runs out of strength, so `BalanceFallSeconds` does nothing there. Fixing it changes how every death falls, so test it on its own.

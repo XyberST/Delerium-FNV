@@ -13,6 +13,7 @@
 #include "couple.h"
 #include "drama.h"
 #include "weapon.h"
+#include "hitdata.h"
 #include "log.h"
 #include "script.h"
 #include <windows.h>
@@ -101,35 +102,39 @@ static volatile LONG g_hdActor[32], g_hdTick[32], g_hdLoc[32], g_hdFlags[32], g_
 static volatile LONG g_pushActor[16], g_pushTick[16], g_pushN;
 static bool RecentPush(uint32_t actor, DWORD now, DWORD ms) { for (LONG i = g_pushN - 1; i >= 0 && i >= g_pushN - 16; i--) if ((uint32_t)g_pushActor[i & 15] == actor && now - (DWORD)g_pushTick[i & 15] <= ms) return true; return false; }
 static volatile LONG g_impN, g_driven, g_impMotion[256], g_impTick[256]; static float g_impJ[256][3];   // impulses the game applied to dynamic motions (recorded on any thread, read by the sessions)                                                                         // actors PushActorAway was called for
-// The damage slot runs inside the game's hit handling, whose HitData (0x64 bytes: attacker, target, source, hit location, flags, damages, weapon) sits in a caller frame:
-// look through the stack for a pointer to something shaped like that and aimed at this actor.
+// The damage slot runs inside the game's hit handling, whose hit record (see hitdata.h) sits in a caller frame: look through the stack for a pointer to something shaped like that and aimed at this actor.
 static void ScanHitData(uint32_t actor, const uint32_t* stack, DWORD now) {
-	const uint32_t attacker = stack[3];
-	for (int k = 4; k < 4 + 400; k++) {
-		uint32_t p = 0; if (!Rd((uint32_t)(uintptr_t)&stack[k], &p, 4)) break; if (p < 0x10000 || (p & 3)) continue;
-		uint32_t h[0x19]; if (!Rd(p, h, sizeof h)) continue;
-		if (h[1] != actor || (attacker && h[0] && h[0] != attacker) || h[3] > 40 || (h[12] && h[12] < 0x10000)) continue;                                  // target, aggressor, a plausible hit location
-		uint32_t wf = 0; uint8_t wt = 0xFF; uint16_t wd = 0; uint8_t wp = 0, form = 0;
-		if (h[12] > 0x10000) { Rd(h[12] + 0xC, &wf, 4); Rd(h[12] + 0xF4, &wt, 1); if (Rd(h[12] + 4, &form, 1) && form == 0x28) { Rd(h[12] + 0xA0, &wd, 2); Rd(h[12] + 0x11E, &wp, 1); } }   // 0x28: really a weapon form
-		LONG i = (InterlockedIncrement(&g_hdN) - 1) & 31;
-		g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = (LONG)h[3]; g_hdFlags[i] = (LONG)h[4]; g_hdWeap[i] = (LONG)wf; g_hdWType[i] = (LONG)(signed char)wt; g_hdDmg[i] = (LONG)wd; g_hdProj[i] = (LONG)wp;
-		static int said = 0; float dmg; memcpy(&dmg, &h[5], 4);
-		if (said++ < 14) Log("hit data: actor %08X location %u flags %08X weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f attacker %08X", actor, h[3], h[4], wf, (int)(signed char)wt, (int)wd, (int)wp, dmg, attacker);
-		return;
+	HitData h, best; bool found = false;
+	for (int k = 4; k < 4 + 400 && !best.weapon; k++) {
+		uint32_t p = 0; if (!Rd((uint32_t)(uintptr_t)&stack[k], &p, 4)) break;
+		if (ReadHitData(p, actor, stack[3], h) && (!found || h.weapon)) { best = h; found = true; }          // one without a weapon only when there is no better
 	}
+	const char* from = "stack"; if (!best.weapon && LastHitData(actor, h) && h.weapon && (!stack[3] || h.attacker == stack[3]) && !found) { best = h; found = true; from = "process"; }
+	static int said = 0; if (said++ < 40) { if (found) Log("hit data (%s): actor %08X location %d skill %d flags %08X weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f attacker %08X", from, actor, best.location, best.skill, best.flags, best.weaponId, best.type, best.baseDamage, best.projectiles, best.damage, best.attacker); else Log("hit data: none found for actor %08X, attacker %08X", actor, stack[3]); }
+	if (!found) return;
+	const LONG i = (InterlockedIncrement(&g_hdN) - 1) & 31;
+	g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = best.location; g_hdFlags[i] = (LONG)best.flags; g_hdWeap[i] = (LONG)best.weaponId; g_hdWType[i] = best.type; g_hdDmg[i] = best.baseDamage; g_hdProj[i] = best.projectiles;
 }
-struct HitRec { bool ok = false; uint32_t loc = 0, flags = 0, weap = 0; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; };
+struct HitRec { bool ok = false; int loc = -1; uint32_t flags = 0, weap = 0; const char* from = "hit"; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; };
+static DWORD LastDamage(uint32_t actor, uint32_t* attacker = nullptr) { const LONG top = g_dmgN; for (LONG i = top - 1; i >= 0 && i >= top - 64; i--) if ((uint32_t)g_dmgActor[i & 63] == actor) { if (attacker) *attacker = (uint32_t)g_dmgAtk[i & 63]; return (DWORD)g_dmgTick[i & 63]; } return 0; }
 static HitRec RecentHit(uint32_t actor, DWORD now) {
 	HitRec r; LONG top = g_hdN;
-	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (uint32_t)g_hdLoc[i & 31]; r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
+	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (int)g_hdLoc[i & 31]; r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
 		for (LONG j = i; j >= 0 && j >= top - 32; j--) if ((uint32_t)g_hdActor[j & 31] == actor && (uint32_t)g_hdWeap[j & 31] == r.weap && r.tick - (DWORD)g_hdTick[j & 31] <= 40) r.landed++;   // the pellets of one shot land together
-		return r; }
+		if (r.weap || (r.flags & 0x2000)) return r;
+		break; }
+	HitData h; if (DamageTicks(actor, 800) > 0 && LastHitData(actor, h) && h.weapon) { r.ok = true; r.loc = h.location; r.flags = h.flags; r.weap = h.weaponId; r.wtype = h.type; r.dmg = h.baseDamage; r.proj = h.projectiles; r.landed = 1; r.tick = LastDamage(actor); r.from = "last hit"; }   // the game's own note of it
 	return r;
 }
 // How hard the latest hit on this actor was (see weapon.h), -1 when the weapon is not a gun or not known.
 static float HitPower(uint32_t actor, float ratio, HitRec& r, WeaponHit& w) {
 	if (!g_x.weaponAware || !g_x.hitData) return -1.0f;
-	r = RecentHit(actor, GetTickCount()); if (!r.ok || (r.dmg <= 0 && r.proj <= 0)) return -1.0f;
+	const DWORD now = GetTickCount(); r = RecentHit(actor, now); if (r.flags & 0x2000) return -1.0f;                                                  // 0x2000: an explosion did it
+	if (!r.weap) {                                                                             // no record of it: the gun in the shooter's hands
+		uint32_t atk = 0; HitData h; const DWORD t = LastDamage(actor, &atk); if (!t || now - t > 800 || !atk || atk == actor || RecentPush(actor, now, 800) || !HeldWeapon(atk, h)) return -1.0f;
+		r.weap = h.weaponId; r.wtype = h.type; r.dmg = h.baseDamage; r.proj = h.projectiles; r.landed = 1; r.tick = t; r.from = "held";
+	}
+	if (r.dmg <= 0 && r.proj <= 0) return -1.0f;
 	w.type = r.wtype; w.damage = r.dmg; w.projectiles = r.proj; w.landed = r.landed;
 	float a[3], v[3]; if (AttackerPos(actor, a) && Rd(actor + 0x30, v, 12)) w.metres = std::sqrt((a[0] - v[0]) * (a[0] - v[0]) + (a[1] - v[1]) * (a[1] - v[1]) + (a[2] - v[2]) * (a[2] - v[2])) * kUnit;
 	return PowerOnBody(WeaponPower(w, g_x.heavyDamage, g_x.shotgunRange), ratio);
@@ -166,7 +171,7 @@ struct Session {
 	float shakeSign = 1.0f; bool needDynamic = false, resyncArmed = true, pendShorten = false; float shortenAt = 0, peakSpeed = 0, impScale = 1; int driveWorstPart = -1, nGround = 0; const char* endWhy = nullptr;   // death fallback; resync hysteresis; deferred shortening; the end-of-session summary
 	float driveMaxErr = 0, lastResync = -9, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
 	bool drown = false; float waterZ = 0;                       // died in water
-	uint32_t unconState = 3; bool hitFire = false, hitShock = false; int hitLoc = -1;   // life state it went down with (3 unconscious, 6 essential down); the game's hit data
+	uint32_t unconState = 3; bool hitFire = false, hitShock = false, blastHit = false; int hitLoc = -1;   // life state it went down with (3 unconscious, 6 essential down); the game's hit data
 	bool unconscious = false; int woundPart = -1; int lodFrame = 0; float lodRate = 0;   // life state 3; the rig part that was hit (-1 unknown); distance-based step rate
 	bool knock = false; int knockState = 0;                      // a living actor knocked down (game knock state 1 explode, 3 knocked out), not a corpse
 	int phase = 0;                                              // 1 pose sampled, 2 simulating, 3 holding the final pose
@@ -418,10 +423,10 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	if (knock) { static int kn = 0; s->verbose = kn++ < 6; }
 	{ const HitRec hr = g_x.hitData ? RecentHit(actor, now) : HitRec();
 	  if (hr.ok) {
-		s->hitLoc = (int)hr.loc; s->hitWType = hr.wtype;
+		s->hitLoc = hr.loc; s->blastHit = (hr.flags & 0x2000) != 0; s->hitWType = hr.wtype;
 		for (uint32_t w : g_fireW) if (w == hr.weap) s->hitFire = true;
 		for (uint32_t w : g_shockW) if (w == hr.weap) s->hitShock = true;
-		if (s->verbose) Log("observe[%u]: the game's hit: location %u, flags %08X, weapon %08X (type %d)%s%s", s->id, hr.loc, hr.flags, hr.weap, hr.wtype, s->hitFire ? ", fire weapon" : "", s->hitShock ? ", shock weapon" : "");
+		if (s->verbose) Log("observe[%u]: the game's hit: location %d, flags %08X, weapon %08X (type %d)%s%s", s->id, hr.loc, hr.flags, hr.weap, hr.wtype, s->hitFire ? ", fire weapon" : "", s->hitShock ? ", shock weapon" : "");
 	  } }
 	if (s->verbose) { if (knock) Log(uncon ? "observe[%u]: unconscious or essential down (life state %d), actor %08X" : "observe[%u]: knockdown (game knock state %d), actor %08X", s->id, uncon ? (int)ls0 : knockState, actor); else Log("observe[%u]: death burst, actor %08X", s->id, actor); }
 	{ uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl == actor) { s->verbose = true; uint8_t tp = 0; uint32_t fp = 0; Rd(actor + 0x64A, &tp, 1); Rd(actor + 0x68C, &fp, 4); Log("observe[%u]: this is the player (third-person flag %u, first-person node %08X)", s->id, (unsigned)tp, fp); } }
@@ -879,7 +884,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	for (int i = 0; i < 21; i++) vMean = vMean + rv[i] * (1.0f / 21.0f);
 	for (int i = 0; i < 21; i++) s.rawKick = std::max(s.rawKick, len(rv[i] - vMean));
 	uint32_t pl0 = 0; const bool me = Rd(0x011DEA3C, &pl0, 4) && pl0 == s.actor;
-	const bool blast = (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && !me && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
+	const bool blast = s.blastHit || (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && !me && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
 	if (!s.knock) {                                                                            // a bullet pushes a body over, it does not send it spinning through the air
 		V3 c{ 0, 0, 0 }, L{ 0, 0, 0 }, mv{ 0, 0, 0 }; float M = 0, I = 0, pm[21];
 		for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + rv[i] * pm[i]; }
@@ -931,7 +936,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
 	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12), kicked = g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick && (power < 0 || power >= 0.6f);
 	const bool heavy = !headless && !s.knock && !isPlayer && gun && (power >= 1.0f || kicked);   // a shotgun or a big rifle: off its feet
-	if (power >= 0) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with weapon %08X: type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
+	if (power < 0 && gun && !s.knock && !isPlayer && !blast) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with an unknown weapon, kick %.1f m/s%s", s.id, s.rawKick, heavy ? ", heavy" : ""); }
+	if (power >= 0) { static int said = 0; if (said++ < 200) Log("observe[%u]: killed with weapon %08X (%s): type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wr.from, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
 	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
 	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
 	const bool trip = willBalance && !headless && !s.knock && g_x.tripChance > 0 && s.runSpeed > g_x.tripSpeed && Rnd01() < g_x.tripChance;
@@ -939,11 +945,11 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
 	if (willBalance && !trip && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
 	V3 shove{ 0, 0, 0 };                                                                       // a heavy hit throws it back, away from the shooter, hardest at the part that was hit
-	if (heavy && !drowning && g_x.heavyPush > 0) {
+	if (heavy && !drowning && !blast && g_x.heavyPush > 0) {
 		float ap[3], vp[3]; V3 d{ 0, 0, 0 }; if (AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) d = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }) * kUnit;
 		if (len(d) < 0.05f) d = V3{ hitDir.x, hitDir.y, 0 };
 		const float l = len(d); if (l > 0.05f) {
-			d = d * (1.0f / l); const float want = g_x.heavyPush * std::max(1.0f, std::min(power, 1.6f)) * (hitPart >= 11 && hitPart <= 12 ? 0.5f : 1.0f), add = std::max(0.0f, want - dot(vMean, d) * bf * imp);
+			d = d * (1.0f / l); const float want = g_x.heavyPush * std::max(1.0f, std::min(power, 1.6f)) * (hitPart >= 11 && hitPart <= 12 ? 0.5f : 1.0f), add = std::max(0.0f, std::min(2.0f * want, want - dot(vMean, d) * bf * imp));
 			shove = d * add + V3{ 0, 0, 0.25f * add }; if (s.verbose) Log("observe[%u]: heavy hit: %.1f m/s added away from the shooter", s.id, add);
 		}
 	}
@@ -1675,6 +1681,7 @@ static bool StepStagger(Stagger& g) {
 	DriveTurns(s, tr);
 	return true;
 }
+static float FlinchMul(uint32_t actor) { HitRec r; WeaponHit w; const float p = HitPower(actor, -1, r, w); return p < 0 ? 1.0f : std::max(0.8f, std::min(1.7f, 0.7f + 0.7f * p)); }   // a big gun shakes the living harder too
 static void LivingTick() {
 	static LONG seen = 0; const LONG top = g_dmgN; const DWORD now = GetTickCount(); uint32_t pl = 0; Rd(0x011DEA3C, &pl, 4);
 	if (top - seen > 64) seen = top - 64;
@@ -1687,7 +1694,7 @@ static void LivingTick() {
 		bool busy = false; for (auto& g : g_stag) if (g.s->actor == a) busy = true; if (busy) continue;
 		if (!g_x.flinch) continue;
 		const V3 axis = cross(V3{ 0, 0, 1 }, dir);                                // bends away from the shooter
-		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01());
+		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01()) * FlinchMul(a);
 		bool found = false; for (auto& f : g_flinch) if (f.actor == a) { f.t0 = now; f.axis = axis; f.amp = std::min(f.amp * 0.5f + amp, amp * 1.6f); found = true; }
 		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
 		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);

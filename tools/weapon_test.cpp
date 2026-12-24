@@ -1,7 +1,10 @@
 // g++ -std=c++17 -Isrc tools/weapon_test.cpp -o weapon_test && ./weapon_test        (the numbers are examples, not read from the game)
 #include "weapon.h"
+#include "hitdata.h"
 #include <cstdio>
 #include <cmath>
+static const uint32_t B = 0x100000; static uint8_t M[0x4000]; bool Rd(uint32_t a, void* o, size_t n) { if (a < B || a + n > B + sizeof M) return false; memcpy(o, M + a - B, n); return true; }
+template <class T> void W(uint32_t a, T v) { memcpy(M + a - B, &v, sizeof v); }
 int bad = 0; void Is(const char* n, float got, float lo, float hi) { const bool ok = got >= lo && got <= hi; if (!ok) bad++; printf("%s %-44s %.2f (%.2f..%.2f)\n", ok ? "ok  " : "FAIL", n, got, lo, hi); }
 int main() {
 	auto P = [](int t, int d, int n, int landed, float m, float r = 1.0f) { return PowerOnBody(WeaponPower({ t, d, n, landed, m }, 50, 10), r); };
@@ -11,5 +14,11 @@ int main() {
 	Is("big rifle", P(5, 60, 1, 1, 80), 1, 1.6f); Is("anti-materiel", P(5, 110, 1, 1, 80), 1.6f, 2.5f); Is("minigun, 3 hits in one slow frame", P(8, 10, 1, 3, 5), 0, .59f); Is("automatic, 3 hits in one slow frame", P(6, 12, 1, 3, 5), 0, .59f);
 	Is("laser rifle", P(7, 22, 1, 1, 5), 0, .59f); Is("three-beam laser", P(7, 60, 3, 3, 3), 0, .99f); Is("shotgun on a super mutant, 3 m", P(5, 60, 7, 7, 3, 1.4f), .5f, .99f); Is("anti-materiel on a super mutant", P(5, 110, 1, 1, 50, 1.4f), 1, 2);
 	Is("fists", P(0, 90, 0, 1, 1), -1, -1); Is("melee on a mutant", P(2, 90, 0, 1, 1, 1.4f), -1, -1); Is("launcher", P(9, 120, 1, 1, 20), -1, -1); Is("no weapon", P(-1, 0, 0, 0, -1), -1, -1);
+	const uint32_t npc = B + 0x100, me = B + 0x400, gun = B + 0x800, hit = B + 0x1000, proc = B + 0x1100, mine = B + 0x1500, entry = B + 0x1A00;
+	W(gun + 4, (uint8_t)0x28); W(gun + 0xC, 0x8ED0Bu); W(gun + 0xA0, (uint16_t)60); W(gun + 0xF4, (uint8_t)5); W(gun + 0x11E, (uint8_t)7);
+	W(hit, me); W(hit + 4, npc); W(hit + 0xC, 41); W(hit + 0x10, 3); W(hit + 0x14, 55.0f); W(hit + 0x30, gun); W(hit + 0x58, 0x10u); W(npc + 0x68, proc); W(proc + 0x240, hit); W(me + 0x68, mine); W(mine + 0x114, entry); W(entry + 8, gun);
+	HitData h; Is("a hit with the Guns skill (41) is read", ReadHitData(hit, npc, me, h) && h.type == 5 && h.baseDamage == 60 && h.projectiles == 7 && h.weaponId == 0x8ED0B && h.location == 3 && h.flags == 0x10, 1, 1);
+	Is("a hit on somebody else is not", ReadHitData(hit, me, 0, h), 0, 0); Is("the process's last hit", LastHitData(npc, h) && h.weapon == gun, 1, 1); Is("the gun in the shooter's hands", HeldWeapon(me, h) && h.projectiles == 7, 1, 1);
+	W(hit + 0xC, 45); W(hit + 0x10, -1); Is("no location, unarmed skill", ReadHitData(hit, npc, me, h), 1, 1); W(gun + 4, (uint8_t)0x18); Is("not a weapon form", ReadHitData(hit, npc, me, h), 0, 0); W(proc + 0x28, 3u); Is("a far actor's process is left alone", LastHitData(npc, h), 0, 0);
 	printf("%d failed\n", bad); return bad != 0;
 }

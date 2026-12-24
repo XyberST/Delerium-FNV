@@ -1,0 +1,75 @@
+# DeliriumFNV: notes for Claude
+
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.41**.
+
+## How to work with the user
+- Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
+- Every time there is a build to test, give the download link: https://github.com/XyberST/Delerium-FNV/releases/download/latest/DeliriumFNV.zip
+- When asking for a test against a particular enemy, give the console spawn command, for example `player.placeatme 00167ECC 3`.
+- Use outside research often, and say whenever something the user could send would make the work faster (logs, crash logs, FalloutNV.exe, saves).
+- Pushing straight to `main` is OK; the user agreed to it. Shootdodge (Max Payne style) is on the backburner.
+- Never put tokens or credentials in files or commits. Use the user's own `gh`/git login.
+
+## Build and release
+- Pushing to `main` runs `.github/workflows/build.yml` (windows-latest). It:
+  - clones the upstream engine (`skyrim` branch) and builds it for `i686-pc-windows-msvc`;
+  - builds the plugin with CMake (Win32);
+  - stages `Data/NVSE/Plugins/DeliriumFNV.dll` plus `Data/NVSE/Plugins/DeliriumFNV/` (the ini, `delirium_physics.dll` and data);
+  - republishes the `latest` release. The whole run takes 1–4 minutes.
+- To check a build is live: download the zip and `strings` the dll for "DeliriumFNV X loading".
+- Engine changes need a patch that CI applies. The workflow builds upstream as-is; there is no patch step yet.
+- Quick compile check without MSVC:
+  `python3 -m ziglang c++ -target x86-windows-gnu -std=c++17 -O1 -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX -Isrc -Wall -Wno-misleading-indentation -c src/X.cpp -o X.o`
+- Offline coupling test:
+  - build the engine on the host with `cargo build -p delirium-sdk --release`;
+  - build the test library: `g++ -O2 -w -std=c++17 -shared -fPIC -Isrc src/couple.cpp tools/couple_capi.cpp -o couple.so`;
+  - run `python3 tools/couple_test.py <libdelirium_physics.so> couple.so`.
+- Other offline tests are in `tools/`: pick_test, statics_test, ground_test, bones_test, drama_test, statics_check.
+
+## Game facts (FalloutNV.exe 1.4.0.525)
+- Havok unit = game units / 7. kUnit = 0.0142875 m per game unit.
+- Life state is at actor+0x108: 0 alive, 1 dying, 2 dead, 3 unconscious, 6 essential-down.
+- Vtables: Character 0x1086A6C; Creature 0x10870AC (ghouls, mutants, animals; hooked as `Creature[206]` in the ini).
+- `ActorValueOwner` is at actor+0xA4 (Character 0x10869A4, Creature 0x1086FE4). Slot 3 = GetActorValue. AV 27–30 = limb condition.
+- The game's ragdoll has 17 driven bodies. Rig parts 0 (pelvis), 9, 13 and 17 have no game body.
+- Rig parts:
+  - 0 pelvis
+  - 1–3 left thigh, calf, foot; 4–6 right thigh, calf, foot
+  - 7 spine, 8 spine1, 9 duplicate, 10 chest
+  - 11 neck, 12 head
+  - 13 left clavicle, 14–16 left upper arm, forearm, hand
+  - 17 right clavicle, 18–20 right upper arm, forearm, hand
+- Bones written on the NVSE MainGameLoop message do show over the animation on living NPCs.
+- The NVSE console interface (kInterface_Console=1, v3) works for `RunScriptLine`.
+
+## Architecture
+- `src/main.cpp`: plugin load and reading the ini.
+- `src/observe.cpp` (the big one): sessions per dying actor.
+  - Start-up: `StartAgent`.
+  - Reactions: timelines, headless, trip, knees, wall grab, crawl, throes.
+  - Budget and runaway guard.
+  - Living-NPC flinch, plus the disabled crippled-limb stagger.
+- `src/couple.cpp`: "one body" coupling (v0.29 and later). Delirium pushes the game's ragdoll with limited strength and is pulled back toward it. When the two drift more than 35 cm apart for 0.3 s (at most once a second), the simulation is moved back with `Relocate`. Relocate moves the body 500 away, steps it, then moves it back, because the engine keeps old contacts.
+- Other files:
+  - `engine.cpp` / `engine_api.inc`: engine loader.
+  - `rig.cpp`: bone map.
+  - `statics.cpp`: reads the game's Havok static collision.
+  - `ground.cpp`: ground meshes.
+  - `pick.cpp`: rays.
+  - `probe.cpp`: hooks.
+  - `drama.h`: reaction strength.
+- `data/DeliriumFNV.ini` holds every setting, with comments.
+
+## State and findings
+- Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
+- v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
+- Dead ends:
+  - Crippled-limb stagger on living NPCs (`[Living] Stagger=0`). The overlay stretched bodies and made weapons float. SetUnconscious doesn't put NPCs down in combat. The user scrapped it.
+  - Matching Delirium's part radii to the game's. Offline it made wall separation worse (worst gap 21 cm went to 43 cm), because the game's torso capsules run sideways. Dropped.
+- Known issues: 10–30 ms hitch when a ragdoll starts; occasional resyncs (separation) in some kills.
+
+## Next ideas (the user hasn't picked yet)
+1. Spread the start-up hitch over several frames.
+2. Weapon awareness: heavy hits for shotguns and big rifles.
+3. Creature tuning, after the v0.41 test.
+4. Release polish: ini, readme, quieter log.

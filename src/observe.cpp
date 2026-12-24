@@ -128,7 +128,7 @@ static HitRec RecentHit(uint32_t actor, DWORD now) {
 }
 // How hard the latest hit on this actor was (see weapon.h), -1 when the weapon is not a gun or not known.
 static float HitPower(uint32_t actor, float ratio, HitRec& r, WeaponHit& w) {
-	if (!g_x.weaponAware || !g_x.hitData) return -1.0f;
+	if (!g_x.hitData) return -1.0f;
 	const DWORD now = GetTickCount(); r = RecentHit(actor, now); if (r.flags & 0x2000) return -1.0f;                                                  // 0x2000: an explosion did it
 	if (!r.weap) {                                                                             // no record of it: the gun in the shooter's hands
 		uint32_t atk = 0; HitData h; const DWORD t = LastDamage(actor, &atk); if (!t || now - t > 800 || !atk || atk == actor || RecentPush(actor, now, 800) || !HeldWeapon(atk, h)) return -1.0f;
@@ -137,7 +137,7 @@ static float HitPower(uint32_t actor, float ratio, HitRec& r, WeaponHit& w) {
 	if (r.dmg <= 0 && r.proj <= 0) return -1.0f;
 	w.type = r.wtype; w.damage = r.dmg; w.projectiles = r.proj; w.landed = r.landed;
 	float a[3], v[3]; if (AttackerPos(actor, a) && Rd(actor + 0x30, v, 12)) w.metres = std::sqrt((a[0] - v[0]) * (a[0] - v[0]) + (a[1] - v[1]) * (a[1] - v[1]) + (a[2] - v[2]) * (a[2] - v[2])) * kUnit;
-	return PowerOnBody(WeaponPower(w, g_x.heavyDamage, g_x.shotgunRange), ratio);
+	return PowerOnBody(WeaponPower(w, 40.0f, 10.0f), ratio);
 }
 void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 	if (!g_enabled) return;
@@ -934,8 +934,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
 	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
-	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12), kicked = g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick && (power < 0 || power >= 0.6f);
-	const bool heavy = !headless && !s.knock && !isPlayer && gun && (power >= 1.0f || kicked);   // a shotgun or a big rifle: off its feet
+	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12);
+	const bool heavy = !headless && !s.knock && !isPlayer && gun && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick;   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger
 	if (power < 0 && gun && !s.knock && !isPlayer && !blast) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with an unknown weapon, kick %.1f m/s%s", s.id, s.rawKick, heavy ? ", heavy" : ""); }
 	if (power >= 0) { static int said = 0; if (said++ < 200) Log("observe[%u]: killed with weapon %08X (%s): type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wr.from, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
 	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
@@ -944,17 +944,9 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const float bf = trip ? 1.0f : willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
 	if (willBalance && !trip && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
-	V3 shove{ 0, 0, 0 };                                                                       // a heavy hit throws it back, away from the shooter, hardest at the part that was hit
-	if (heavy && !drowning && !blast && g_x.heavyPush > 0) {
-		float ap[3], vp[3]; V3 d{ 0, 0, 0 }; if (AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) d = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }) * kUnit;
-		if (len(d) < 0.05f) d = V3{ hitDir.x, hitDir.y, 0 };
-		const float l = len(d); if (l > 0.05f) {
-			d = d * (1.0f / l); const float want = g_x.heavyPush * std::max(1.0f, std::min(power, 1.6f)) * (hitPart >= 11 && hitPart <= 12 ? 0.5f : 1.0f), add = std::max(0.0f, std::min(2.0f * want, want - dot(vMean, d) * bf * imp));
-			shove = d * add + V3{ 0, 0, 0.25f * add }; if (s.verbose) Log("observe[%u]: heavy hit: %.1f m/s added away from the shooter", s.id, add);
-		}
-	}
+
 	for (int i = 0; i < 21; i++) {
-		vel[i] = rv[i] * (bf * imp) + slow + shove * (1.3f - 0.6f * std::min(1.0f, len(p[i] - p[hitPart]) / 0.8f)); { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
+		vel[i] = rv[i] * (bf * imp) + slow; { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
 		Q dq = mul(q[i], conj(s.q0[i])); if (dq.w < 0) dq = { -dq.x, -dq.y, -dq.z, -dq.w };
 		float w = std::min(1.0f, dq.w), ang = 2 * std::acos(w), sn = std::sqrt(std::max(0.0f, 1 - w * w));
 		V3 av = sn > 1e-5f ? V3{ dq.x / sn, dq.y / sn, dq.z / sn } * (ang * vs * imp / dt) : V3{ 0, 0, 0 };
@@ -1207,14 +1199,7 @@ static void ProcessHits(Session& s) {
 		}
 	}
 	if (hit) { const bool fresh = s.rt - s.lastImpT > 0.06f; s.lastImpT = s.rt; if (fresh) { if (!std::strcmp(via, "damage")) { static const int some[5] = { 10, 9, 14, 18, 8 }; part = some[std::min(4, (int)(Rnd01() * 5))]; } ShotEvent(s, via, part); } }   // which part a hit without an impulse struck is not known
-	if (hit && s.balancing && !s.relaxed && s.rt > 0.25f) {                                       // shot again with something big while it staggers: that takes it off its feet
-		HitRec r; WeaponHit w; const float power = HitPower(s.actor, s.ratio, r, w); float ap[3], vp[3];
-		if (power >= 1.0f && r.tick > s.startTick + 250 && now - r.tick < 300) {
-			s.balanceFor = s.balanceT; s.pendShorten = false;
-			if (g_x.heavyPush > 0 && AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) { const V3 d = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }); const float l = len(d), v = g_x.heavyPush * std::min(power, 1.6f); if (l > 1.0f) { const float dv[3] = { d.x / l * v, d.y / l * v, 0.25f * v }; g_api->nm_agent_add_velocity(s.agent, dv); } }
-			Log("observe[%u]: shot again with weapon %08X (power %.2f): knocked down", s.id, r.weap, power);
-		}
-	}
+
 }
 
 
@@ -1681,7 +1666,6 @@ static bool StepStagger(Stagger& g) {
 	DriveTurns(s, tr);
 	return true;
 }
-static float FlinchMul(uint32_t actor) { HitRec r; WeaponHit w; const float p = HitPower(actor, -1, r, w); return p < 0 ? 1.0f : std::max(0.8f, std::min(1.7f, 0.7f + 0.7f * p)); }   // a big gun shakes the living harder too
 static void LivingTick() {
 	static LONG seen = 0; const LONG top = g_dmgN; const DWORD now = GetTickCount(); uint32_t pl = 0; Rd(0x011DEA3C, &pl, 4);
 	if (top - seen > 64) seen = top - 64;
@@ -1694,7 +1678,7 @@ static void LivingTick() {
 		bool busy = false; for (auto& g : g_stag) if (g.s->actor == a) busy = true; if (busy) continue;
 		if (!g_x.flinch) continue;
 		const V3 axis = cross(V3{ 0, 0, 1 }, dir);                                // bends away from the shooter
-		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01()) * FlinchMul(a);
+		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01());
 		bool found = false; for (auto& f : g_flinch) if (f.actor == a) { f.t0 = now; f.axis = axis; f.amp = std::min(f.amp * 0.5f + amp, amp * 1.6f); found = true; }
 		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
 		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);

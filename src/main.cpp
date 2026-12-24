@@ -97,7 +97,6 @@ static void ApplyIni(const std::string& ini) {
 		x.bodyBuoyancy = F("GameSettings", "BodyBuoyancy", x.bodyBuoyancy); x.limbBuoyancy = F("GameSettings", "LimbBuoyancy", x.limbBuoyancy); x.grabStrength = F("GameSettings", "GrabStrength", x.grabStrength); x.bulletMaxSpeed = F("Impulse", "BulletMaxSpeed", x.bulletMaxSpeed); x.maxSpin = F("Impulse", "MaxSpin", x.maxSpin); x.maxLaunchSpeed = F("Impulse", "MaxLaunchSpeed", x.maxLaunchSpeed); x.blastSpeed = F("Impulse", "BlastSpeed", x.blastSpeed);
 		x.deathFallback = B("Reactions", "DeathFallback", x.deathFallback); x.playerDeathCam = B("Reactions", "PlayerDeathCam", x.playerDeathCam); x.resyncMin = F("Drive", "ResyncMin", x.resyncMin);
 		x.tripSpeed = F("Reactions", "TripSpeed", x.tripSpeed); x.tripChance = F("Reactions", "TripChance", x.tripChance); x.heavyKick = F("Reactions", "HeavyKick", x.heavyKick); x.kneesChance = F("Reactions", "KneesChance", x.kneesChance); x.grabChance = F("Reactions", "GrabChance", x.grabChance); x.grabReach = F("Reactions", "GrabReach", x.grabReach); x.crawlChance = F("Reactions", "CrawlChance", x.crawlChance);
-		x.weaponAware = B("Reactions", "WeaponAware", x.weaponAware); x.heavyDamage = F("Reactions", "HeavyDamage", x.heavyDamage); x.shotgunRange = F("Reactions", "ShotgunRange", x.shotgunRange); x.heavyPush = F("Reactions", "HeavyPush", x.heavyPush);
 		x.crippleStagger = B("Living", "Stagger", x.crippleStagger); x.staggerOverlay = B("Living", "StaggerOverlay", x.staggerOverlay); x.staggerDown = F("Living", "StaggerDownSeconds", x.staggerDown); x.staggerSeconds = F("Living", "StaggerSeconds", x.staggerSeconds); x.staggerPush = F("Living", "StaggerPush", x.staggerPush); x.maxStaggers = (int)F("Living", "MaxStaggers", (float)x.maxStaggers);
 		x.flinch = B("Living", "Flinch", x.flinch); x.flinchDegrees = F("Living", "FlinchDegrees", x.flinchDegrees); x.flinchSeconds = F("Living", "FlinchSeconds", x.flinchSeconds); x.flinchRange = F("Living", "FlinchRange", x.flinchRange);
 		x.fetalAgony = B("Reactions", "FetalAgony", x.fetalAgony); x.holdGut = B("Reactions", "HoldGut", x.holdGut);
@@ -135,7 +134,7 @@ __declspec(dllexport) bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInf
 __declspec(dllexport) bool NVSEPlugin_Load(const NVSEInterface* nvse) {
 	PickLogDir();
 	LogOpen((g_logDir + "\\DeliriumFNV.log").c_str());
-	Log("DeliriumFNV 0.43 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
+	Log("DeliriumFNV 0.44 loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
 	IngameInit(const_cast<NVSEInterface*>(nvse));
 	g_console = (NVSEConsoleInterface*)nvse->QueryInterface(kInterface_Console); Log("console interface %s (version %u)", g_console ? "found" : "missing", g_console ? g_console->version : 0);
 	std::string ini = g_pluginDir + "\\DeliriumFNV.ini";

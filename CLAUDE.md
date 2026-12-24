@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.41**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.42**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -24,7 +24,7 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
   - build the engine on the host with `cargo build -p delirium-sdk --release`;
   - build the test library: `g++ -O2 -w -std=c++17 -shared -fPIC -Isrc src/couple.cpp tools/couple_capi.cpp -o couple.so`;
   - run `python3 tools/couple_test.py <libdelirium_physics.so> couple.so`.
-- Other offline tests are in `tools/`: pick_test, statics_test, ground_test, bones_test, drama_test, statics_check.
+- Other offline tests are in `tools/`: pick_test, statics_test, ground_test, bones_test, drama_test, statics_check, world_test (collision world in slices, needs the host engine), weapon_test.
 
 ## Game facts (FalloutNV.exe 1.4.0.525)
 - Havok unit = game units / 7. kUnit = 0.0142875 m per game unit.
@@ -58,18 +58,22 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
   - `pick.cpp`: rays.
   - `probe.cpp`: hooks.
   - `drama.h`: reaction strength.
+  - `weapon.h`: how hard the killing weapon hits (1 and up = heavy hit).
 - `data/DeliriumFNV.ini` holds every setting, with comments.
 
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
+- v0.42 (offline tests pass, not confirmed in game yet):
+  - Start-up hitch: nearly all of it was building the engine's collision world (`nm_world_add_mesh` + `nm_world_add_floor` index the whole mesh twice). `WorldBuild` in `observe.cpp` now reads the statics in slices during the warm-up frames and adds tiles with `nm_world_set_mesh`, nearest first, `[Performance] BuildMs` per frame. The refresh around a moving body uses it too. The log line "collision world of N triangles built in N slices" shows the cost.
+  - Weapon awareness: `[Reactions] WeaponAware`, `HeavyDamage`, `ShotgunRange`, `HeavyPush`. The log line "killed with weapon" shows what was read and the power. TESObjectWEAP: damage +0xA0 (u16), type +0xF4, projectiles +0x11E (u8); form type at +4 is 0x28.
+- Known bug, left alone: in `Step`, a `//` comment swallows the `nm_msg_send` of `shotRelax` when a body runs out of strength, so `BalanceFallSeconds` does nothing there. Fixing it changes how every death falls, so test it on its own.
 - Dead ends:
   - Crippled-limb stagger on living NPCs (`[Living] Stagger=0`). The overlay stretched bodies and made weapons float. SetUnconscious doesn't put NPCs down in combat. The user scrapped it.
   - Matching Delirium's part radii to the game's. Offline it made wall separation worse (worst gap 21 cm went to 43 cm), because the game's torso capsules run sideways. Dropped.
-- Known issues: 10–30 ms hitch when a ragdoll starts; occasional resyncs (separation) in some kills.
+- Known issues: occasional resyncs (separation) in some kills.
 
 ## Next ideas (the user hasn't picked yet)
-1. Spread the start-up hitch over several frames.
-2. Weapon awareness: heavy hits for shotguns and big rifles.
-3. Creature tuning, after the v0.41 test.
-4. Release polish: ini, readme, quieter log.
+1. Creature tuning, after the v0.41 test.
+2. The `shotRelax` bug above.
+3. Release polish: ini, readme, quieter log.

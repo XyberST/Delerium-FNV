@@ -2,6 +2,7 @@
 #include "actor.h"
 #include "mathx.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -143,30 +144,45 @@ struct Walker {
 		char b[16]; snprintf(b, sizeof b, " %08X", vt); if (st.unknown.size() < 120 && st.unknown.find(b) == std::string::npos) st.unknown += b;
 		return true;
 	}
-	void Body(uint32_t b) {
+	void Body(uint32_t b, uint32_t listed) {                      // listed: the shape it had when the list was made; a body freed since then is passed over
 		uint32_t shape = 0, filter = 0; st.bodies++;
 		if (!U32(b + 0x10, shape) || !U32(b + 0x2C, filter)) { st.bad++; return; }
 		if (!shape) return;
+		if (shape != listed) { st.bad++; return; }
 		switch (filter & 0x7F) { case 1: case 2: case 3: case 9: case 10: case 13: case 17: case 26: case 28: break; default: return; }   // static, animated static, transparent, trees, props, terrain, ground, small transparent
 		Xf x; const size_t before = out.count(); if (!ReadXf(b + 0xF0, x) || !Shape(shape, x, 0)) st.bad++;
 		if (out.count() > before) st.near_++;
 	}
-	void Island(uint32_t isl) { uint32_t a = 0, n = 0; if (!U32(isl + 0x48, a) || !U32(isl + 0x4C, n) || !n || n > 100000) return; std::vector<uint32_t> e(n); if (Rd(a, e.data(), n * 4u)) for (uint32_t b : e) if (b > 0x10000) Body(b); }
 };
+void Island(uint32_t isl, std::vector<StaticsJob::Item>& out) {
+	uint32_t a = 0, n = 0; if (!U32(isl + 0x48, a) || !U32(isl + 0x4C, n) || !n || n > 100000) return;
+	std::vector<uint32_t> e(n); if (!Rd(a, e.data(), n * 4u)) return;
+	for (uint32_t b : e) if (b > 0x10000) { StaticsJob::Item i{ b, 0 }; U32(b + 0x10, i.shape); out.push_back(i); }
+}
 }
 
-bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, const float centre[3], float radius, float up, float down, size_t maxTris, StaticTris& out, StaticStats& st) {
+bool StaticsBegin(StaticsJob& j, uint32_t hk) {
 	// The game's world is its own subclass, ahkpWorld (0x10C3BC4); hkpWorld itself is 0x10C6714. World +0x20: the island of fixed bodies (hkpSimulationIsland), whose body list is at +0x48 (see 0xD074C0).
 	uint32_t vt = 0, vi = 0, fixed = 0; U32(hk, vt); U32(hk + 0x20, fixed); U32(fixed, vi);
-	if ((vt != 0x10C3BC4 && vt != 0x10C6714) || vi != 0x10CCF28) { char b[80]; snprintf(b, sizeof b, " world vtable %08X, fixed island %08X vtable %08X", vt, fixed, vi); st.unknown = b; return false; }
-	out.pos.clear(); out.tri.clear();
-	Walker w{ out, st, maxTris, root.R, V3{ root.T[0], root.T[1], root.T[2] } * (1 / kUnitsPerHavok), unitToMetres * kUnitsPerHavok / (root.S != 0 ? root.S : 1.0f) };
-	w.qlo = { centre[0] - radius, centre[1] - radius, centre[2] - down }; w.qhi = { centre[0] + radius, centre[1] + radius, centre[2] + up };
-	for (int i = 0; i < 8; i++) { const V3 p = mulMV(root.R, V3{ i & 1 ? w.qhi.x : w.qlo.x, i & 2 ? w.qhi.y : w.qlo.y, i & 4 ? w.qhi.z : w.qlo.z } * (1 / w.toM)) + w.T; w.wlo = Min(w.wlo, p); w.whi = Max(w.whi, p); }
-	w.Island(fixed);
+	if ((vt != 0x10C3BC4 && vt != 0x10C6714) || vi != 0x10CCF28) { char b[80]; snprintf(b, sizeof b, " world vtable %08X, fixed island %08X vtable %08X", vt, fixed, vi); j.st.unknown = b; return false; }
+	j.out.pos.clear(); j.out.tri.clear(); j.list.clear(); j.next = 0; j.done = false;
+	Island(fixed, j.list);
 	for (uint32_t list : { 0x28u, 0x34u }) {                     // active and inactive islands: doors and other animated statics live there
 		uint32_t a = 0, n = 0; if (!U32(hk + list, a) || !U32(hk + list + 4, n) || !n || n > 20000) continue;
-		std::vector<uint32_t> is(n); if (Rd(a, is.data(), n * 4u)) for (uint32_t i : is) if (i > 0x10000) w.Island(i);
+		std::vector<uint32_t> is(n); if (Rd(a, is.data(), n * 4u)) for (uint32_t i : is) if (i > 0x10000) Island(i, j.list);
+	}
+	return true;
+}
+bool StaticsWork(StaticsJob& j, double ms) {
+	if (j.done) return true;
+	using Clock = std::chrono::steady_clock; const auto t0 = Clock::now();
+	const WorldXform& root = j.root; StaticTris& out = j.out; StaticStats& st = j.st; const float* centre = j.centre;
+	Walker w{ out, st, j.maxTris, root.R, V3{ root.T[0], root.T[1], root.T[2] } * (1 / kUnitsPerHavok), j.unitToMetres * kUnitsPerHavok / (root.S != 0 ? root.S : 1.0f) };
+	w.qlo = { centre[0] - j.radius, centre[1] - j.radius, centre[2] - j.down }; w.qhi = { centre[0] + j.radius, centre[1] + j.radius, centre[2] + j.up };
+	for (int i = 0; i < 8; i++) { const V3 p = mulMV(root.R, V3{ i & 1 ? w.qhi.x : w.qlo.x, i & 2 ? w.qhi.y : w.qlo.y, i & 4 ? w.qhi.z : w.qlo.z } * (1 / w.toM)) + w.T; w.wlo = Min(w.wlo, p); w.whi = Max(w.whi, p); }
+	while (j.next < j.list.size()) {
+		const StaticsJob::Item i = j.list[j.next++]; w.Body(i.body, i.shape);
+		if (ms >= 0 && std::chrono::duration<double, std::milli>(Clock::now() - t0).count() >= ms) return false;
 	}
 	// The game's meshes stop a body from both sides, Delirium's triangles only from the front: what lies face down under the body is turned over (a second copy would push it from both sides at once).
 	for (size_t i = 0, n = out.tri.size(); i < n; i += 3) {
@@ -174,7 +190,30 @@ bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, cons
 		const V3 m = (v[0] + v[1] + v[2]) * (1.0f / 3), nr = cross(v[1] - v[0], v[2] - v[0]); if (nr.z > -0.5f * len(nr) || m.z > centre[2] || std::fabs(m.x - centre[0]) > 3.0f || std::fabs(m.y - centre[1]) > 3.0f) continue;
 		std::swap(out.tri[i + 1], out.tri[i + 2]); st.flipped++;
 	}
-	return true;
+	return j.done = true;
+}
+bool GatherStatics(uint32_t hk, const WorldXform& root, float unitToMetres, const float centre[3], float radius, float up, float down, size_t maxTris, StaticTris& out, StaticStats& st) {
+	StaticsJob j; j.root = root; j.unitToMetres = unitToMetres; for (int k = 0; k < 3; k++) j.centre[k] = centre[k]; j.radius = radius; j.up = up; j.down = down; j.maxTris = maxTris;
+	const bool ok = StaticsBegin(j, hk); if (ok) StaticsWork(j, -1); out = std::move(j.out); st = j.st; return ok;
+}
+std::vector<StaticTile> StaticsTiles(const StaticTris& t, const float centre[3], float radius) {
+	const size_t n = t.count(); const int k = n < 800 ? 1 : n < 4000 ? 3 : 5; const float size = 2.0f * radius / k; const size_t most = 1200;
+	std::vector<StaticTile> cell((size_t)k * k), out;
+	for (size_t i = 0; i < n; i++) {
+		const float *a = &t.pos[t.tri[i * 3] * 3], *b = &t.pos[t.tri[i * 3 + 1] * 3], *c = &t.pos[t.tri[i * 3 + 2] * 3]; int at[2];
+		for (int q = 0; q < 2; q++) {                            // the tile of its point nearest to the centre: a big floor triangle that reaches under the body belongs to the middle
+			const float lo = std::min(a[q], std::min(b[q], c[q])), hi = std::max(a[q], std::max(b[q], c[q])), p = std::max(lo, std::min(hi, centre[q]));
+			at[q] = std::max(0, std::min(k - 1, (int)std::floor((p - centre[q] + radius) / size)));
+		}
+		StaticTile& d = cell[at[1] * k + at[0]]; for (const float* v : { a, b, c }) d.pos.insert(d.pos.end(), v, v + 3);
+	}
+	for (int y = 0; y < k; y++) for (int x = 0; x < k; x++) {
+		StaticTile& d = cell[y * k + x]; if (d.pos.empty()) continue;
+		const float dx = std::max(0.0f, std::fabs((float)(x - k / 2)) - 0.5f) * size, dy = std::max(0.0f, std::fabs((float)(y - k / 2)) - 0.5f) * size, dist = std::sqrt(dx * dx + dy * dy);
+		for (size_t o = 0; o < d.pos.size(); o += most * 9) { StaticTile p; p.dist = dist; p.pos.assign(d.pos.begin() + o, d.pos.begin() + std::min(d.pos.size(), o + most * 9)); out.push_back(std::move(p)); }
+	}
+	std::stable_sort(out.begin(), out.end(), [](const StaticTile& a, const StaticTile& b) { return a.dist < b.dist; });
+	return out;
 }
 float StaticsBelow(const StaticTris& t, const float p[3], float& facing) {
 	float best = -1, under = -1; facing = 0;                       // under: the nearest one seen from below, only reported when no floor faces up within 3 m (a flipped or single-sided thing under the body is not the floor)

@@ -12,6 +12,7 @@
 #include "statics.h"
 #include "couple.h"
 #include "drama.h"
+#include "weapon.h"
 #include "log.h"
 #include "script.h"
 #include <windows.h>
@@ -96,7 +97,7 @@ static volatile LONG g_wake[32], g_ww;                      // collision objects
 static volatile LONG g_lastDmgActor, g_lastDmgTick;
 static volatile LONG g_mtAll, g_mtDyn, g_plDmg, g_mtRingN; static volatile LONG g_mtPtr[128], g_mtTick[128], g_mtVal[128];   // every motion-type call (object, time, new type) for the player diagnostics
 static volatile LONG g_q[16], g_qw, g_qr; static volatile LONG g_lastQ, g_lastQTick;
-static volatile LONG g_hdActor[32], g_hdTick[32], g_hdLoc[32], g_hdFlags[32], g_hdWeap[32], g_hdWType[32], g_hdN;       // the game's hit data of the latest hits
+static volatile LONG g_hdActor[32], g_hdTick[32], g_hdLoc[32], g_hdFlags[32], g_hdWeap[32], g_hdWType[32], g_hdDmg[32], g_hdProj[32], g_hdN;       // the game's hit data of the latest hits
 static volatile LONG g_pushActor[16], g_pushTick[16], g_pushN;
 static bool RecentPush(uint32_t actor, DWORD now, DWORD ms) { for (LONG i = g_pushN - 1; i >= 0 && i >= g_pushN - 16; i--) if ((uint32_t)g_pushActor[i & 15] == actor && now - (DWORD)g_pushTick[i & 15] <= ms) return true; return false; }
 static volatile LONG g_impN, g_driven, g_impMotion[256], g_impTick[256]; static float g_impJ[256][3];   // impulses the game applied to dynamic motions (recorded on any thread, read by the sessions)                                                                         // actors PushActorAway was called for
@@ -108,19 +109,30 @@ static void ScanHitData(uint32_t actor, const uint32_t* stack, DWORD now) {
 		uint32_t p = 0; if (!Rd((uint32_t)(uintptr_t)&stack[k], &p, 4)) break; if (p < 0x10000 || (p & 3)) continue;
 		uint32_t h[0x19]; if (!Rd(p, h, sizeof h)) continue;
 		if (h[1] != actor || (attacker && h[0] && h[0] != attacker) || h[3] > 40 || (h[12] && h[12] < 0x10000)) continue;                                  // target, aggressor, a plausible hit location
-		uint32_t wf = 0; uint8_t wt = 0xFF; if (h[12] > 0x10000) { Rd(h[12] + 0xC, &wf, 4); Rd(h[12] + 0xF4, &wt, 1); }
+		uint32_t wf = 0; uint8_t wt = 0xFF; uint16_t wd = 0; uint8_t wp = 0, form = 0;
+		if (h[12] > 0x10000) { Rd(h[12] + 0xC, &wf, 4); Rd(h[12] + 0xF4, &wt, 1); if (Rd(h[12] + 4, &form, 1) && form == 0x28) { Rd(h[12] + 0xA0, &wd, 2); Rd(h[12] + 0x11E, &wp, 1); } }   // 0x28: really a weapon form
 		LONG i = (InterlockedIncrement(&g_hdN) - 1) & 31;
-		g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = (LONG)h[3]; g_hdFlags[i] = (LONG)h[4]; g_hdWeap[i] = (LONG)wf; g_hdWType[i] = (LONG)(signed char)wt;
+		g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = (LONG)h[3]; g_hdFlags[i] = (LONG)h[4]; g_hdWeap[i] = (LONG)wf; g_hdWType[i] = (LONG)(signed char)wt; g_hdDmg[i] = (LONG)wd; g_hdProj[i] = (LONG)wp;
 		static int said = 0; float dmg; memcpy(&dmg, &h[5], 4);
-		if (said++ < 14) Log("hit data: actor %08X location %u flags %08X weapon %08X (type %d) damage %.1f attacker %08X", actor, h[3], h[4], wf, (int)(signed char)wt, dmg, attacker);
+		if (said++ < 14) Log("hit data: actor %08X location %u flags %08X weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f attacker %08X", actor, h[3], h[4], wf, (int)(signed char)wt, (int)wd, (int)wp, dmg, attacker);
 		return;
 	}
 }
-struct HitRec { bool ok = false; uint32_t loc = 0, flags = 0, weap = 0; int wtype = -1; };
+struct HitRec { bool ok = false; uint32_t loc = 0, flags = 0, weap = 0; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; };
 static HitRec RecentHit(uint32_t actor, DWORD now) {
 	HitRec r; LONG top = g_hdN;
-	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (uint32_t)g_hdLoc[i & 31]; r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; return r; }
+	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (uint32_t)g_hdLoc[i & 31]; r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
+		for (LONG j = i; j >= 0 && j >= top - 32; j--) if ((uint32_t)g_hdActor[j & 31] == actor && (uint32_t)g_hdWeap[j & 31] == r.weap && r.tick - (DWORD)g_hdTick[j & 31] <= 40) r.landed++;   // the pellets of one shot land together
+		return r; }
 	return r;
+}
+// How hard the latest hit on this actor was (see weapon.h), -1 when the weapon is not a gun or not known.
+static float HitPower(uint32_t actor, float ratio, HitRec& r, WeaponHit& w) {
+	if (!g_x.weaponAware || !g_x.hitData) return -1.0f;
+	r = RecentHit(actor, GetTickCount()); if (!r.ok || (r.dmg <= 0 && r.proj <= 0)) return -1.0f;
+	w.type = r.wtype; w.damage = r.dmg; w.projectiles = r.proj; w.landed = r.landed;
+	float a[3], v[3]; if (AttackerPos(actor, a) && Rd(actor + 0x30, v, 12)) w.metres = std::sqrt((a[0] - v[0]) * (a[0] - v[0]) + (a[1] - v[1]) * (a[1] - v[1]) + (a[2] - v[2]) * (a[2] - v[2])) * kUnit;
+	return PowerOnBody(WeaponPower(w, g_x.heavyDamage, g_x.shotgunRange), ratio);
 }
 void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 	if (!g_enabled) return;
@@ -144,7 +156,9 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 }
 
 // ---- sessions ----
+struct WorldBuild; static void BuildFree(WorldBuild* b);
 struct Session {
+	WorldBuild* build = nullptr; float ratio = -1;                 // the collision world being put together for it; leg length next to the player's
 	double errSum = 0; unsigned errN = 0; float errTop = 0;         // how far the two bodies were apart, for the summary
 	double stageMs[3] = { 0, 0, 0 };                              // start-up timings
 	float lastHitT = -9, lastImpT = -9, extended = 0; int hits = 0, hitWType = -1; LONG impSeen = 0; DWORD startTick = 0, dmgSeen = 0;   // shooting it while it is dying; the weapon type of the killing hit
@@ -198,7 +212,7 @@ static bool CapturePose(const Session& s, V3* pos, Q* rq) {   // partRot = boneR
 	return true;
 }
 static void Free(Session* s) {
-	delete s->ground; s->ground = nullptr; delete s->gnext; s->gnext = nullptr;
+	delete s->ground; s->ground = nullptr; delete s->gnext; s->gnext = nullptr; BuildFree(s->build); s->build = nullptr;
 	if (s->agent) g_api->nm_agent_destroy(s->agent);
 	if (s->world) g_api->nm_world_destroy(s->world);
 	s->agent = nullptr; s->world = nullptr;
@@ -277,24 +291,63 @@ static int GroundRayCb(void* ctx, float x, float y, float topM, float bottomM, f
 	z = (top - (top - bottom) * fr - s.rootW.T[2]) / toUnits; s.groundHits++; return 1;
 }
 
-// The game's own collision around a point (metres, root frame) as an engine world. Null when it is off, unreadable or has no floor where one is expected: the caller then samples the ground with rays.
-static NmWorld* RealWorld(Session& s, const float c[3], float fallSpeed) {
+// A flat floor of its own index: added with nm_world_add_floor it would make the engine index the whole mesh again, and be cut into 1 m squares.
+static void AddFloor(NmWorld* w, float x, float y, float z, float half) {
+	const int n = std::max(1, (int)std::ceil(half / 4.0f)); const float q = half / n; std::vector<float> p; std::vector<uint32_t> t;
+	for (int i = -n; i < n; i++) for (int j = -n; j < n; j++) {
+		const uint32_t k = (uint32_t)p.size() / 3; const float a = x + i * q, b = y + j * q, v[12] = { a, b, z, a + q, b, z, a + q, b + q, z, a, b + q, z }; const uint32_t c[6] = { k, k + 1, k + 2, k, k + 2, k + 3 };
+		p.insert(p.end(), v, v + 12); t.insert(t.end(), c, c + 6);
+	}
+	g_api->nm_world_set_mesh(w, 1, p.data(), (int)p.size() / 3, t.data(), (int)t.size() / 3, nullptr);
+}
+
+// The game's own collision around a point (metres, root frame) as an engine world, put together over several frames: the bodies are read a few at a time, then handed over in tiles, nearest first.
+// BuildMs is shared by every ragdoll in a frame. Once 'ready' (floor and middle tiles in) it can be stepped on while the outer tiles still come in.
+static double g_buildLeft = 0, g_buildSpent = 0;                 // this frame's share left; what it took
+struct WorldBuild {
+	StaticsJob job; std::vector<StaticTile> tile; size_t next = 0; NmWorld* w = nullptr; bool live = false, ready = false, done = false, ok = false;   // live: a session runs in w, which is no longer ours to destroy
+	double ms = 0, worst = 0; int frames = 0; unsigned id = 0; float down = 8;
+};
+static void BuildFree(WorldBuild* b) { if (!b) return; if (b->w && !b->live) g_api->nm_world_destroy(b->w); delete b; }
+static int g_buildSaid = 0;
+static WorldBuild* BuildBegin(const Session& s, const float c[3], float fallSpeed) {   // null when it is off or the game's world cannot be read
 	if (!g_x.realCollision || !g_worldCollision || (g_realUpsideDown >= 4 && !g_realTrusted)) return nullptr;
 	uint32_t hk = 0; if (!PickWorld() || !Rd(PickWorld() + 8, &hk, 4)) return nullptr;
-	const double t0 = NowMs(); const float down = std::max(8.0f, std::min(fallSpeed, 20.0f));
-	StaticTris t; StaticStats st; static int said = 0;
-	if (!GatherStatics(hk, s.rootW, kUnit, c, g_x.realRadius, 3.0f, down, (size_t)std::max(100, g_x.realMaxTris), t, st)) { if (said++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected (%s), using the sampled ground", s.id, hk, st.unknown.c_str()); return nullptr; }
-	float facing = 0; const float below = StaticsBelow(t, c, facing);
-	const bool floor = below >= 0 && facing > 0; if (floor) g_realTrusted = true; else if (below >= 0 && below < 1.5f && ++g_realUpsideDown == 4 && !g_realTrusted) Log("real collision: floors are the wrong way up, switched off for this run (please send this log)");
-	NmWorld* w = nullptr;
-	if (floor || (below < 0 && g_realTrusted)) {                                               // nothing below is believed only once the reader has proved itself
-		w = g_api->nm_world_create();
-		if (w && t.count() && g_api->nm_world_add_mesh(w, t.pos.data(), (int)t.pos.size() / 3, t.tri.data(), (int)t.count(), nullptr) != 0) { g_api->nm_world_destroy(w); w = nullptr; }
-		if (w) g_api->nm_world_add_floor(w, c[0], c[1], c[2] - down - 1.2f, g_x.floorHalfMesh);
+	WorldBuild* b = new WorldBuild(); b->id = s.id; b->down = std::max(8.0f, std::min(fallSpeed, 20.0f));
+	StaticsJob& j = b->job; j.root = s.rootW; j.unitToMetres = kUnit; for (int k = 0; k < 3; k++) j.centre[k] = c[k]; j.radius = g_x.realRadius; j.up = 3.0f; j.down = b->down; j.maxTris = (size_t)std::max(100, g_x.realMaxTris);
+	if (!StaticsBegin(j, hk)) { if (g_buildSaid++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected (%s), using the sampled ground", s.id, hk, j.st.unknown.c_str()); delete b; return nullptr; }
+	return b;
+}
+static void BuildSlice(WorldBuild& b, double ms, bool untilReady) {
+	const double t0 = NowMs(); auto left = [&] { return ms - (NowMs() - t0); };
+	if (!b.job.done && !StaticsWork(b.job, ms)) return;
+	StaticsJob& j = b.job;
+	if (!b.w) {                                                                                // read completely: is there a floor?
+		float facing = 0; const float below = StaticsBelow(j.out, j.centre, facing);
+		const bool floor = below >= 0 && facing > 0; if (floor) g_realTrusted = true; else if (below >= 0 && below < 1.5f && ++g_realUpsideDown == 4 && !g_realTrusted) Log("real collision: floors are the wrong way up, switched off for this run (please send this log)");
+		b.ok = floor || (below < 0 && g_realTrusted);                                          // nothing below is believed only once the reader has proved itself
+		if (b.ok) { b.w = g_api->nm_world_create(); b.ok = b.w != nullptr; }
+		const StaticStats& st = j.st; if (g_buildSaid++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain, %d meshes out of reach, %d turned over; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s%s%s", b.id, b.ok ? "used" : "not used", (unsigned)j.out.count(),
+			st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.far_, st.flipped, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
+		if (!b.ok) { b.ready = b.done = true; return; }
+		AddFloor(b.w, j.centre[0], j.centre[1], j.centre[2] - b.down - 1.2f, g_x.floorHalfMesh);
+		b.tile = StaticsTiles(j.out, j.centre, j.radius);
 	}
-	if (said++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain, %d meshes out of reach, %d turned over; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s, %.1f ms%s%s", s.id, w ? "used" : "not used", (unsigned)t.count(),
-		st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.far_, st.flipped, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", NowMs() - t0, st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
-	return w;
+	std::vector<uint32_t> idx;
+	while (b.next < b.tile.size()) {
+		if (b.tile[b.next].dist > 0.5f) b.ready = true;
+		if ((b.ready && untilReady) || (ms >= 0 && left() <= 0)) return;
+		StaticTile& t = b.tile[b.next]; const size_t n = t.pos.size() / 3; idx.resize(n); for (size_t i = 0; i < n; i++) idx[i] = (uint32_t)i;
+		g_api->nm_world_set_mesh(b.w, 2 + b.next, t.pos.data(), (int)n, idx.data(), (int)(n / 3), nullptr); std::vector<float>().swap(t.pos); b.next++;
+	}
+	b.ready = b.done = true;
+}
+static void BuildWork(WorldBuild& b, bool force = false) {       // force: as far as 'ready', whatever it takes
+	if (b.done || (force && b.ready)) return;
+	const bool all = g_x.buildMs <= 0; if (!force && !all && g_buildLeft <= 0) return;
+	const double t0 = NowMs(); BuildSlice(b, force || all ? -1.0 : g_buildLeft, force);
+	const double c = NowMs() - t0; g_buildLeft -= c; g_buildSpent += c; b.ms += c; b.worst = std::max(b.worst, c); b.frames++;
+	if (b.done && b.ok) { static int said = 0; if (said++ < 30) Log("observe[%u]: collision world of %u triangles built in %d slices, %.1f ms in all, the longest %.1f ms", b.id, (unsigned)b.job.out.count(), b.frames, b.ms, b.worst); }
 }
 
 static unsigned HiddenMask(const Session& s) {                    // bit i set = rig part i's bone is scaled to (almost) nothing, i.e. cut off
@@ -406,7 +459,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 		s->bone[i] = find(g_rig.part[i].ref); s->boneA[i] = find(g_rig.part[i].jointA); s->boneB[i] = find(g_rig.part[i].jointB);
 		if (!s->bone[i] || !s->boneA[i] || !s->boneB[i]) { uint32_t vt = 0; Rd(actor, &vt, 4); static int nh = 0; if (nh++ < 8) Log("observe[%u]: bone '%s' not found on actor %08X (class %s): no humanoid skeleton, left to the game", s->id, g_rig.part[i].ref.c_str(), actor, vt == 0x10870AC ? "creature" : vt == 0x1086A6C ? "character" : "other"); delete s; return; }
 	}
-	{ const float ratio = BodyRatio(actor); static int said3 = 0;
+	{ const float ratio = BodyRatio(actor); s->ratio = ratio; static int said3 = 0;
 	  if (ratio > 0) {
 		if (said3++ < 40) Log("observe[%u]: actor %08X is %.2f times the player's leg length (%s)", s->id, actor, ratio, cvt == 0x10870AC ? "creature" : "character");
 		if (cvt == 0x10870AC && ratio < g_x.smallScale) { Log("observe[%u]: creature %08X is too small for a human body (%.2f), left to the game", s->id, actor, ratio); g_refusedLarge[actor] = now; delete s; return; }
@@ -875,15 +928,27 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		}
 	}
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
-	const bool heavy = !headless && !s.knock && !isPlayer && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick && (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12);   // a shotgun or a big rifle: off its feet
+	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
+	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12), kicked = g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick && (power < 0 || power >= 0.6f);
+	const bool heavy = !headless && !s.knock && !isPlayer && gun && (power >= 1.0f || kicked);   // a shotgun or a big rifle: off its feet
+	if (power >= 0) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with weapon %08X: type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
 	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
 	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
 	const bool trip = willBalance && !headless && !s.knock && g_x.tripChance > 0 && s.runSpeed > g_x.tripSpeed && Rnd01() < g_x.tripChance;
 	const float bf = trip ? 1.0f : willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
 	if (willBalance && !trip && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
+	V3 shove{ 0, 0, 0 };                                                                       // a heavy hit throws it back, away from the shooter, hardest at the part that was hit
+	if (heavy && !drowning && g_x.heavyPush > 0) {
+		float ap[3], vp[3]; V3 d{ 0, 0, 0 }; if (AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) d = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }) * kUnit;
+		if (len(d) < 0.05f) d = V3{ hitDir.x, hitDir.y, 0 };
+		const float l = len(d); if (l > 0.05f) {
+			d = d * (1.0f / l); const float want = g_x.heavyPush * std::max(1.0f, std::min(power, 1.6f)) * (hitPart >= 11 && hitPart <= 12 ? 0.5f : 1.0f), add = std::max(0.0f, want - dot(vMean, d) * bf * imp);
+			shove = d * add + V3{ 0, 0, 0.25f * add }; if (s.verbose) Log("observe[%u]: heavy hit: %.1f m/s added away from the shooter", s.id, add);
+		}
+	}
 	for (int i = 0; i < 21; i++) {
-		vel[i] = rv[i] * (bf * imp) + slow; { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
+		vel[i] = rv[i] * (bf * imp) + slow + shove * (1.3f - 0.6f * std::min(1.0f, len(p[i] - p[hitPart]) / 0.8f)); { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
 		Q dq = mul(q[i], conj(s.q0[i])); if (dq.w < 0) dq = { -dq.x, -dq.y, -dq.z, -dq.w };
 		float w = std::min(1.0f, dq.w), ang = 2 * std::acos(w), sn = std::sqrt(std::max(0.0f, 1 - w * w));
 		V3 av = sn > 1e-5f ? V3{ dq.x / sn, dq.y / sn, dq.z / sn } * (ang * vs * imp / dt) : V3{ 0, 0, 0 };
@@ -895,8 +960,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	}
 	const float zero[3] = { 0, 0, 0 };
 	bool meshed = false;
-	{ const float c[3] = { p[0].x, p[0].y, p[0].z }; s.world = RealWorld(s, c, 0); }
-	if (s.world) { meshed = s.meshed = s.real = true; s.gcx = p[0].x; s.gcy = p[0].y; s.gFrom = p[0].z; s.gLast = s.rt; delete s.ground; s.ground = nullptr; }
+	if (s.build) { BuildWork(*s.build, true); if (s.build->ok) { s.world = s.build->w; s.build->live = true; s.gcx = s.build->job.centre[0]; s.gcy = s.build->job.centre[1]; } if (s.build->done) { BuildFree(s.build); s.build = nullptr; } }
+	if (s.world) { meshed = s.meshed = s.real = true; s.gFrom = p[0].z; s.gLast = s.rt; delete s.ground; s.ground = nullptr; }
 	else s.world = g_api->nm_world_create();
 	if (s.ground) {
 		const int total = s.ground->total(), cells = s.ground->count(kCellGround), open = s.ground->count(kCellOpen);
@@ -905,12 +970,12 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		if (!gr.use) { if (s.verbose) Log("observe[%u]: ground: %d of %d cells found, %d open, not trusted, using a flat floor (check GroundFilter)", s.id, cells, total, open); }
 		else if (tri.empty() || g_api->nm_world_add_mesh(s.world, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0) {
 			if (cells >= total * 2 / 5) g_groundTrusted = true;
-			g_api->nm_world_add_floor(s.world, 0, 0, gr.floorZ, g_x.floorHalfMesh); meshed = true; s.meshed = true; s.gLow = gr.low; s.gOpen = gr.open; s.gFrom = p[0].z; s.gcx = 0; s.gcy = 0;
+			AddFloor(s.world, 0, 0, gr.floorZ, g_x.floorHalfMesh); meshed = true; s.meshed = true; s.gLow = gr.low; s.gOpen = gr.open; s.gFrom = p[0].z; s.gcx = 0; s.gcy = 0;
 			if (s.verbose) Log("observe[%u]: ground mesh from %d/%d cells, %d over a drop, lowest %.2f m, %d triangles", s.id, cells, total, open, gr.low, (int)tri.size() / 3);
 		}
 		delete s.ground; s.ground = nullptr;
 	}
-	if (!meshed) g_api->nm_world_add_floor(s.world, 0, 0, s.floorDrop > 0 ? -s.floorDrop - 0.02f : 0.0f, g_x.floorHalfFlat);
+	if (!meshed) AddFloor(s.world, 0, 0, s.floorDrop > 0 ? -s.floorDrop - 0.02f : 0.0f, g_x.floorHalfFlat);
 	if (!meshed && g_worldCollision && g_groundReady && !s.groundFailed) { s.meshed = true; s.gLow = s.floorDrop > 0 ? -s.floorDrop : 0.0f; s.gcx = 1e6f; }   // killed in the air or over a drop: look for the real ground at once instead of keeping the flat floor
 	const double T1 = NowMs();
 	s.agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
@@ -1002,7 +1067,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		if (s.verbose) Log("observe[%u]: balancing for about %.1f s (chest speed %.1f m/s)", s.id, s.balanceFor, chestSpeed);
 	} else if (heavy) {
 		s.tl.push_back({ 0.0f, A_WINDMILL_ON, 0 }); s.tl.push_back({ 0.6f, A_STOP_ALL, 0 });
-		Log("observe[%u]: heavy hit (kick %.1f m/s): knocked off its feet", s.id, s.rawKick);
+		Log("observe[%u]: heavy hit (kick %.1f m/s, weapon power %.2f): knocked off its feet", s.id, s.rawKick, power);
 	} else if (s.verbose && g_balance) Log("observe[%u]: no balancing (%s, chest speed %.1f m/s)", s.id, s.headGone ? "head is gone" : (s.legGone ? "a leg is cut off" : (regionMul <= 0.0f ? "hit in the head" : "thrown too hard")), chestSpeed);
 	if (!skipShot) g_api->nm_agent_task_shot(s.agent, s.world, nullptr, hitPart, at, dir, health);
 	if (crip) { g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", hitPart); g_api->nm_msg_set_float(s.agent, "amount", hitPart <= 6 ? 0.8f : 1.0f); g_api->nm_msg_send(s.agent, s.world); }
@@ -1136,6 +1201,14 @@ static void ProcessHits(Session& s) {
 		}
 	}
 	if (hit) { const bool fresh = s.rt - s.lastImpT > 0.06f; s.lastImpT = s.rt; if (fresh) { if (!std::strcmp(via, "damage")) { static const int some[5] = { 10, 9, 14, 18, 8 }; part = some[std::min(4, (int)(Rnd01() * 5))]; } ShotEvent(s, via, part); } }   // which part a hit without an impulse struck is not known
+	if (hit && s.balancing && !s.relaxed && s.rt > 0.25f) {                                       // shot again with something big while it staggers: that takes it off its feet
+		HitRec r; WeaponHit w; const float power = HitPower(s.actor, s.ratio, r, w); float ap[3], vp[3];
+		if (power >= 1.0f && r.tick > s.startTick + 250 && now - r.tick < 300) {
+			s.balanceFor = s.balanceT; s.pendShorten = false;
+			if (g_x.heavyPush > 0 && AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) { const V3 d = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }); const float l = len(d), v = g_x.heavyPush * std::min(power, 1.6f); if (l > 1.0f) { const float dv[3] = { d.x / l * v, d.y / l * v, 0.25f * v }; g_api->nm_agent_add_velocity(s.agent, dv); } }
+			Log("observe[%u]: shot again with weapon %08X (power %.2f): knocked down", s.id, r.weap, power);
+		}
+	}
 }
 
 
@@ -1160,7 +1233,7 @@ static void FinishGround(Session& s) {
 		NmWorld* w2 = g_api->nm_world_create();
 		if (w2 && (tri.empty() || g_api->nm_world_add_mesh(w2, pos.data(), (int)pos.size() / 3, tri.data(), (int)tri.size() / 3, nullptr) == 0)) {
 			if (cells >= g->total() * 2 / 5) g_groundTrusted = true;
-			g_api->nm_world_add_floor(w2, g->cx, g->cy, gr.floorZ, g_x.floorHalfMesh);
+			AddFloor(w2, g->cx, g->cy, gr.floorZ, g_x.floorHalfMesh);
 			NmWorld* old = s.world; s.world = w2; if (old) g_api->nm_world_destroy(old);
 			s.gcx = g->cx; s.gcy = g->cy; s.gLow = gr.low; s.gOpen = gr.open; s.nGround++;
 			static int said = 0; if (said++ < 20) Log("observe[%u]: ground followed the body: new mesh around (%.1f, %.1f) m, %d of %d cells, %d over a drop, lowest %.2f m, %d triangles", s.id, g->cx, g->cy, cells, g->total(), open, gr.low, (int)tri.size() / 3);
@@ -1171,6 +1244,7 @@ static void FinishGround(Session& s) {
 static void PruneCutOff(Session& s) {
 	s.dbodies.erase(std::remove_if(s.dbodies.begin(), s.dbodies.end(), [&](const auto& d) { auto it = s.rotPart.find(d.node); return it != s.rotPart.end() && (s.hiddenMask & (1u << it->second)); }), s.dbodies.end());
 }
+static bool g_startedNow = false;                             // a ragdoll was started this frame
 static bool Step(Session& s) {
 	uint32_t vt = 0, rid = 0;
 	if (!Rd(s.actor, &vt, 4) || vt != s.vt0 || !Rd(s.actor + 0xC, &rid, 4) || rid != s.refId) { if (s.verbose) Log("observe[%u]: the actor's memory now holds something else, session over", s.id); return false; }
@@ -1209,9 +1283,12 @@ static bool Step(Session& s) {
 		if (s.ground && !s.ground->done()) GroundWork(*s.ground, 150, GroundRayCb, &s);          // the grid is sampled over the warm-up frames to avoid a hitch
 		if (!CapturePose(s, p, q)) return false;
 		ProbeBodies(s, p, c);
-		if (++s.warm < 4) { memcpy(s.p0, p, sizeof p); memcpy(s.q0, q, sizeof q); s.t0 = c; return true; }
+		if (s.warm == 0 && !s.build) { const float at[3] = { p[0].x, p[0].y, p[0].z }; s.build = BuildBegin(s, at, 0); }
+		else if (s.build) BuildWork(*s.build);
+		++s.warm; const bool wait = s.warm < 12 && ((s.build && !s.build->ready && s.warm < 8) || g_startedNow);   // up to four frames more for the collision, and one start a frame when several die at once
+		if (s.warm < 4 || wait) { memcpy(s.p0, p, sizeof p); memcpy(s.q0, q, sizeof q); s.t0 = c; return true; }
 		LARGE_INTEGER f; QueryPerformanceFrequency(&f); float wall = (float)((double)(c.QuadPart - s.t0.QuadPart) / (double)f.QuadPart);
-		const double st0 = NowMs(); const bool okStart = StartAgent(s, p, q, c, GameDt(wall)); s.startMs = NowMs() - st0; return okStart;
+		g_startedNow = true; const double st0 = NowMs(); const bool okStart = StartAgent(s, p, q, c, GameDt(wall)); s.startMs = NowMs() - st0; return okStart;
 	}
 	if (s.phase == 2) {
 		LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
@@ -1228,6 +1305,16 @@ static bool Step(Session& s) {
 				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;
 				if (s.throes && s.kind == 0 && !s.headGone) Throes(s, held + 0.9f + 0.4f * Rnd01());
 				if (s.verbose) Log("observe[%u]: out of strength after %.1f s, going down", s.id, s.balanceT);
+			}
+		}
+		if (s.build) {                                                                                 // outer tiles still coming in, or a new world around a body that has moved on
+			BuildWork(*s.build);
+			if (s.build->done) {
+				if (!s.build->live) {
+					if (s.build->ok) { NmWorld* old = s.world; s.world = s.build->w; s.build->live = true; if (old) g_api->nm_world_destroy(old); s.gcx = s.build->job.centre[0]; s.gcy = s.build->job.centre[1]; s.gFrom = s.build->job.centre[2]; s.gLast = s.rt; s.nGround++; }
+					else { s.real = false; s.gcx = 1e6f; }                                                 // lost it: go on with the sampled ground
+				}
+				BuildFree(s.build); s.build = nullptr;
 			}
 		}
 		ProcessHits(s);
@@ -1259,10 +1346,9 @@ static bool Step(Session& s) {
 			}
 			if ((s.frame & 7) == 0) { float c3[3], v3[3]; if (g_api->nm_agent_get_com(s.agent, c3, v3) >= 0) s.peakSpeed = std::max(s.peakSpeed, std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2])); }
 			if (g_x.groundFollow && s.real) {                                                             // the game's own collision: gathered again once the body has moved on
-				if ((s.frame & 3) == 0 && s.rt - s.gLast > 0.2f && (std::hypot(s.tr[0] - s.gcx, s.tr[1] - s.gcy) > g_x.realRadius * 0.4f || s.tr[2] < s.gFrom - 2.0f)) {
+				if (!s.build && (s.frame & 3) == 0 && s.rt - s.gLast > 0.2f && (std::hypot(s.tr[0] - s.gcx, s.tr[1] - s.gcy) > g_x.realRadius * 0.4f || s.tr[2] < s.gFrom - 2.0f)) {
 					float com[3] = { 0, 0, 0 }, cv[3] = { 0, 0, 0 }; g_api->nm_agent_get_com(s.agent, com, cv);
-					if (NmWorld* w2 = RealWorld(s, s.tr, -cv[2])) { NmWorld* old = s.world; s.world = w2; if (old) g_api->nm_world_destroy(old); s.gcx = s.tr[0]; s.gcy = s.tr[1]; s.gFrom = s.tr[2]; s.gLast = s.rt; s.nGround++; }
-					else { s.real = false; s.gcx = 1e6f; }                                                 // lost it: go on with the sampled ground
+					s.build = BuildBegin(s, s.tr, -cv[2]); if (!s.build) { s.real = false; s.gcx = 1e6f; }
 				}
 			} else if (g_x.groundFollow && s.meshed && !s.groundFailed && g_groundReady) {                       // keep the ground under the body as it travels (stairs, slopes)
 				if (s.gnext) { GroundWork(*s.gnext, 100, GroundRayCb, &s); if (s.gnext->done()) FinishGround(s); }
@@ -1645,10 +1731,10 @@ void ObserveTick() {
 	static bool compat = false; if (!compat) { compat = true; if (GetModuleHandleA("InvoluntaryDischargeNVSE.dll")) Log("compat: Involuntary Discharge is loaded: its patches (Actor::Kill, DamageEquipment) do not overlap our hooks, and the recoil it applies to a body is fed into the Delirium simulation (TapImpulses=1)"); }
 	{ static unsigned pst = 0; uint32_t pl = 0, pls = 1; if (++pst % 3 == 0 && Rd(0x011DEA3C, &pl, 4) && pl && Rd(pl + 0x108, &pls, 4) && pls == 0) SamplePos(pl, GetTickCount()); if (g_pos.size() > 800) g_pos.clear(); }
 	static unsigned gsTick = 0; if (g_gsDirty && ++gsTick % 30 == 0) { if (ApplyGameSettings()) g_gsDirty = false; }
-	g_frameMs = 0; g_driven = 0; for (Session* a : g_active) if (a->mode == 1 && !a->dbodies.empty()) g_driven++;
+	g_frameMs = 0; g_driven = 0; g_startedNow = false; g_buildLeft = g_x.buildMs; for (Session* a : g_active) if (a->mode == 1 && !a->dbodies.empty()) g_driven++;
 	for (size_t i = 0; i < g_active.size();) {
-		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
-		if (!starting) g_frameMs += c; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
+		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); g_buildSpent = 0; const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
+		if (!starting) g_frameMs += c - g_buildSpent; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
 		if (keep) { i++; continue; }
 		PerfLog(*g_active[i]); Free(g_active[i]); delete g_active[i]; g_active.erase(g_active.begin() + i);
 	}

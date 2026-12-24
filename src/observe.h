@@ -51,6 +51,7 @@ struct ExtraCfg {
 	float restMinSeconds = 1.5f;         // never earlier than this
 	float hiddenScale = 0.2f;            // a bone scaled below this fraction counts as cut off
 	// performance
+	float buildMs = 2.0f;                // time per frame for reading the collision around a new ragdoll and handing it to the engine, all ragdolls together (0 = all at once)
 	float simRate = 60.0f;               // engine steps per second at most (0 = every frame)
 	float maxDistance = 4000.0f;         // game units; corpses farther from the player are left to the game (0 = no limit)
 	float minFps = 25.0f;                // below this frame rate new corpses are left to the game (0 = off)
@@ -63,6 +64,7 @@ struct ExtraCfg {
 	float largeScale = 1.2f;             // leg bone length relative to the player's above which an actor counts as large
 	float impulseAll = 1.0f, impulseBullet = 1.0f, impulseMelee = 1.0f, impulseExplosion = 1.0f, impulseKnock = 1.0f, impulseOther = 1.0f;   // multipliers on the motion the game gives a body when it dies or is knocked down
 	float tripSpeed = 3.0f, tripChance = 0.8f, heavyKick = 4.5f, kneesChance = 0.25f, grabChance = 0.6f, grabReach = 0.9f, crawlChance = 0.15f;   // tumbling forward when shot running; a hard-hitting shot knocks the body off its feet; dropping to the knees; reaching for a wall; crawling
+	bool weaponAware = true; float heavyDamage = 50.0f, shotgunRange = 10.0f, heavyPush = 2.5f;   // the killing weapon decides who is knocked off its feet: big guns by base damage, shotguns by range (m) or pellets landed; how fast the body is thrown back (m/s)
 	bool staggerOverlay = false; float staggerDown = 1.2f;   // the old way (a pose laid over the animation) instead of a real ragdoll; how long it stays down after the stagger
 	bool crippleStagger = false; float staggerSeconds = 1.5f, staggerPush = 0.4f; int maxStaggers = 3;   // a crippled limb: a short Delirium stumble on the visible body, blended back into the animation
 	bool flinch = true; float flinchDegrees = 22.0f, flinchSeconds = 0.7f, flinchRange = 3000.0f;   // living NPCs: the upper body is knocked back by a hit and springs back (a physics layer on top of the animation)

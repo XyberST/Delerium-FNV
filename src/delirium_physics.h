@@ -42,6 +42,7 @@ NM_API int32_t nm_part_name(int32_t i, char* buf, int32_t len);
 NM_API NmWorld* nm_world_create(void);
 NM_API void nm_world_destroy(NmWorld* w);
 NM_API int32_t nm_world_add_mesh(NmWorld* w, const float* positions, int32_t vertices, const uint32_t* triangles, int32_t count, const uint8_t* materials);
+NM_API int32_t nm_world_set_mesh(NmWorld* w, uint64_t id, const float* positions, int32_t vertices, const uint32_t* triangles, int32_t count, const uint8_t* materials);
 NM_API int32_t nm_world_add_floor(NmWorld* w, float x, float y, float z, float half);
 NM_API int32_t nm_world_set_boxes(NmWorld* w, const float* boxes, int32_t count);
 NM_API int32_t nm_set_surface(int32_t material, float friction, float elasticity);

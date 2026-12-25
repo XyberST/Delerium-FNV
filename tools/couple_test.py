@@ -90,7 +90,7 @@ class Run:
         s.n+=1; s.acc2+=dt; back=0; every=s.p.get('every',1)
         if s.n%every==0 or s.n<=2: L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
         X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); A=fa(np.concatenate([X,QQ,av,aw],1)); B=fa(np.concatenate([x,Q,v,w],1)); wr=f()
-        cfg=s.p.get('cfg'); s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
+        cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==14; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
         b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float),b[:,10:13].astype(float))
         if back: L.nm_agent_set_part_states(s.a,A,21)
         m=CP.cb_moved(s.cb)

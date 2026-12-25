@@ -858,6 +858,17 @@ static void ShotAgain(Session& s, int part) {
 	else s.reacts++;
 }
 
+// Takes what the whole body turns faster than 'most' (rad/s, 0 = leave it) out of the parts' speeds; the parts' own movement and the speed of the body as a whole stay. Returns the turn it had, 0 when nothing was done.
+static float Calm(V3* v, V3* w, const V3* p, float most) {
+	if (most <= 0) return 0.0f;
+	float M = 0, I = 0, pm[21]; V3 c{ 0, 0, 0 }, mv{ 0, 0, 0 }, L{ 0, 0, 0 };
+	for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + v[i] * pm[i]; }
+	c = c * (1.0f / M); mv = mv * (1.0f / M);
+	for (int i = 0; i < 21; i++) { const V3 r = p[i] - c; L = L + cross(r, v[i] - mv) * pm[i]; I += pm[i] * dot(r, r); }
+	const V3 t = L * (1.5f / std::max(0.1f, I)); const float l = len(t); if (l <= most) return 0.0f;                          // the same measure as the one MaxSpin goes by
+	const V3 cut = t * (1.0f - most / l); for (int i = 0; i < 21; i++) { v[i] = v[i] - cross(cut, p[i] - c); w[i] = w[i] - cut; }
+	return l;
+}
 static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, float dt) {
 	const double T0 = NowMs();
 	uint32_t ls = 0xFFFF; Rd(s.actor + 0x108, &ls, 4);                    // Actor::lifeState: 1 dying, 2 dead
@@ -942,8 +953,14 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
 	const bool trip = willBalance && !headless && !s.knock && g_x.tripChance > 0 && s.runSpeed > g_x.tripSpeed && Rnd01() < g_x.tripChance;
 	const float bf = trip ? 1.0f : willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
+	const float turning = Calm(rv, wv, p, willBalance && !trip && s.kind == 0 ? 2.5f : 0.0f);     // turning over is what brings a stagger down early, not the kick of the limb that was hit (tools/stagger_test.py)
+	if (turning > 0) { V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) m = m + rv[i] * (1.0f / 21.0f); vMean = m; }
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
 	if (willBalance && !trip && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
+	else if (!blast && !s.knock && g_x.bulletMaxSpeed > 0) {                                     // the limit holds for what it starts with in the end: the speed it ran at and the impulse scale come on top of what was limited above
+		const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m), most = std::max(s.runSpeed, g_x.bulletMaxSpeed * (g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick ? 1.5f : 1.0f));
+		if (l > most) { slow = m * (most / l - 1.0f); if (s.verbose) Log("observe[%u]: start speed held to %.1f m/s (was %.1f)", s.id, most, l); }
+	}
 
 	for (int i = 0; i < 21; i++) {
 		vel[i] = rv[i] * (bf * imp) + slow; { const float vl = len(vel[i]); if (g_x.maxLaunchSpeed > 0 && vl > g_x.maxLaunchSpeed) vel[i] = vel[i] * (g_x.maxLaunchSpeed / vl); }
@@ -1291,6 +1308,7 @@ static bool Step(Session& s) {
 			s.balanceT += dt;
 			if (s.balanceT >= s.balanceFor || g_api->nm_agent_has_fallen(s.agent)) {
 				s.relaxed = true;
+				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance"); }
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
 				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
 				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;

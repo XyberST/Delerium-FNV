@@ -5,6 +5,7 @@
 static unsigned g_mask = 0x1FFFFF;
 extern "C" void cb_mask(unsigned m) { g_mask = m; }              // which parts have a body of their own (the game's ragdoll has none for the pelvis, the clavicles and one spine part)
 static V3 v3(const float* f) { return { f[0], f[1], f[2] }; } static void o3(float* f, V3 v) { f[0] = v.x; f[1] = v.y; f[2] = v.z; }
+static_assert(sizeof(CoupleCfg) == 14 * sizeof(float), "tell the cfg lists in tools/*.py");
 extern "C" void* cb_new(const int* par, const float* lp, const float* la) { auto* b = new CoupleBody(); for (int i = 0; i < 21; i++) { b->parent[i] = par[i]; b->toParentJoint[i] = v3(lp + i * 3); b->toJoint[i] = v3(la + i * 3); } return b; }
 extern "C" float cb_step(void* b, const float* cfg, float* sim, float* real, float dt, float back, int limp, int first, float* worst) {   // 13 floats a part: p, q xyzw, v, w
 	CoupleCfg c; if (cfg) memcpy(&c, cfg, sizeof c); CouplePart s[21], r[21]; bool has[21]; CouplePart* P[2] = { s, r }; float* F[2] = { sim, real };

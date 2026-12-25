@@ -32,7 +32,7 @@ def job(a):
     n,d,fps,hits,thro=a
     nm=(C.c_char_p*16)();v=(C.c_float*16)();pu,ti=C.c_float(),C.c_float(); k=H.CP.cb_drama(C.c_float(d),nm,v,C.byref(pu),C.byref(ti))
     for i in range(k): L.nm_set_task_param(b'NMShot_Standing',b'*',nm[i],C.c_float(v[i]))
-    cfg=[18*pu.value,60*pu.value,.08,.12,1.5,6,.12,.5,.02,.1,.2]
+    cfg=[18*pu.value,60*pu.value,.08,.12,1.5,6,.12,.5,.02,.1,.3,1,.5,.2]
     def rehit(part,s):
         def g(r):
             t=r.agent()[0][part]; L.nm_msg_begin(r.a,b'shot'); L.nm_msg_set_int(r.a,b'bodyPart',part); L.nm_msg_set_vec3(r.a,b'hitPoint',fa(t)); L.nm_msg_set_vec3(r.a,b'bulletVel',fa([0,300,0])); L.nm_msg_set_vec3(r.a,b'normal',fa([0,-1,0])); assert L.nm_msg_send(r.a,r.w)>=0; L.nm_agent_apply_impulse(r.a,part,fa(t),fa([0,5,0]))

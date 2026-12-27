@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 struct HitData {
-	uint32_t attacker = 0, flags = 0, weapon = 0, weaponId = 0; int skill = -1, location = -1, type = -1, baseDamage = 0, projectiles = 0; float damage = 0;   // weapon: the form, 0 = none; type: its weapon type
+	uint32_t attacker = 0, flags = 0, weapon = 0, weaponId = 0; int skill = -1, location = -1, type = -1, baseDamage = 0, projectiles = 0; float damage = 0, at[3] = { 0, 0, 0 };   // weapon: the form, 0 = none; type: its weapon type
 	bool explosion() const { return (flags & 0x2000) != 0; }
 };
 // A weapon form: type byte 0x28 at +4, FormID +0xC, base damage +0xA0, weapon type +0xF4, projectiles +0x11E.
@@ -13,12 +13,12 @@ inline bool ReadWeapon(uint32_t w, HitData& h) {
 	if (w < 0x10000 || (w & 3) || !Rd(w + 4, &form, 1) || form != 0x28 || !Rd(w + 0xC, &id, 4) || !Rd(w + 0xA0, &dmg, 2) || !Rd(w + 0xF4, &type, 1) || type > 13 || !Rd(w + 0x11E, &n, 1)) return false;
 	h.weapon = w; h.weaponId = id; h.type = type; h.baseDamage = dmg; h.projectiles = n; return true;
 }
-// +0 attacker, +4 target, +8 projectile, +0xC the weapon's skill (an actor value: Guns is 41), +0x10 hit location (-1 none), +0x14 damage, +0x30 weapon, +0x58 flags. attacker 0 = any.
+// +0 attacker, +4 target, +8 projectile, +0xC the weapon's skill (an actor value: Guns is 41), +0x10 hit location (-1 none), +0x14 damage, +0x30 weapon, +0x38 where it struck, +0x58 flags. attacker 0 = any.
 inline bool ReadHitData(uint32_t p, uint32_t target, uint32_t attacker, HitData& out) {
 	uint32_t h[0x18]; if (p < 0x10000 || (p & 3) || !Rd(p, h, sizeof h)) return false;
 	const int skill = (int)h[3], loc = (int)h[4]; float dmg; memcpy(&dmg, &h[5], 4);
 	if (h[1] != target || (attacker && h[0] && h[0] != attacker) || skill < -1 || skill > 76 || loc < -1 || loc > 14 || !std::isfinite(dmg) || std::fabs(dmg) > 1e6f) return false;
-	HitData r; r.attacker = h[0]; r.skill = skill; r.location = loc; r.damage = dmg; r.flags = h[22];
+	HitData r; r.attacker = h[0]; r.skill = skill; r.location = loc; r.damage = dmg; r.flags = h[22]; memcpy(r.at, &h[14], 12);
 	if (h[12] && !ReadWeapon(h[12], r)) return false;
 	out = r; return true;
 }
@@ -30,4 +30,11 @@ inline bool LastHitData(uint32_t target, HitData& out) {          // the process
 }
 inline bool HeldWeapon(uint32_t actor, HitData& out) {            // what an actor has in its hands
 	const uint32_t p = ActorProcess(actor); uint32_t e = 0, w = 0; return p && Rd(p + 0x114, &e, 4) && e > 0x10000 && Rd(e + 8, &w, 4) && ReadWeapon(w, out);
+}
+// The game's hit location as a rig part: -1 not known. at: where it struck and p: the parts, both in the same frame and unit (at may be null). Torso hits go to the nearest of the pelvis and the spine.
+inline int PartOfLocation(int loc, const float* at, const float (*p)[3]) {
+	static const int part[15] = { 9, 12, 12, 14, 15, 18, 19, 1, 2, 3, 4, 5, 6, 12, -1 };     // torso, head (two), left arm, right arm, left leg, right leg, brain, weapon
+	if (loc < 0 || loc > 14) return -1;
+	if (loc == 0 && at && p) { static const int trunk[5] = { 0, 7, 8, 9, 10 }; int best = 9; float bd = 0.5f; for (int i : trunk) { const float x = at[0] - p[i][0], y = at[1] - p[i][1], z = at[2] - p[i][2], d = std::sqrt(x * x + y * y + z * z); if (d < bd) { bd = d; best = i; } } return best; }
+	return part[loc];
 }

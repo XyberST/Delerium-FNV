@@ -20,5 +20,7 @@ int main() {
 	HitData h; Is("a hit with the Guns skill (41) is read", ReadHitData(hit, npc, me, h) && h.type == 5 && h.baseDamage == 60 && h.projectiles == 7 && h.weaponId == 0x8ED0B && h.location == 3 && h.flags == 0x10, 1, 1);
 	Is("a hit on somebody else is not", ReadHitData(hit, me, 0, h), 0, 0); Is("the process's last hit", LastHitData(npc, h) && h.weapon == gun, 1, 1); Is("the gun in the shooter's hands", HeldWeapon(me, h) && h.projectiles == 7, 1, 1);
 	W(hit + 0xC, 45); W(hit + 0x10, -1); Is("no location, unarmed skill", ReadHitData(hit, npc, me, h), 1, 1); W(gun + 4, (uint8_t)0x18); Is("not a weapon form", ReadHitData(hit, npc, me, h), 0, 0); W(proc + 0x28, 3u); Is("a far actor's process is left alone", LastHitData(npc, h), 0, 0);
+	{ float pp[21][3] = {}; for (int i = 0; i < 21; i++) pp[i][2] = i == 0 ? 1.0f : i >= 7 && i <= 10 ? 1.0f + 0.12f * (i - 6) : 0.0f; const float low[3] = { 0, 0, 1.02f }, high[3] = { 0, 0, 1.5f }, far_[3] = { 50, 0, 0 };
+	Is("torso hit low: pelvis", PartOfLocation(0, low, pp), 0, 0); Is("torso hit high: chest", PartOfLocation(0, high, pp), 10, 10); Is("torso, no usable point", PartOfLocation(0, far_, pp), 9, 9); Is("right leg", PartOfLocation(11, nullptr, nullptr), 5, 5); Is("weapon hit: not known", PartOfLocation(14, nullptr, nullptr), -1, -1); Is("none", PartOfLocation(-1, nullptr, nullptr), -1, -1); }
 	printf("%d failed\n", bad); return bad != 0;
 }

@@ -16,17 +16,17 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 	if (worstPart) *worstPart = mp;
 	if (!n) return 0;
 	float k = 1.0f; if (limp) k = c.calm + (1.0f - c.calm) * std::min(1.0f, std::max(0.0f, (speed / n - 0.15f) / 0.35f));   // a limp body that hardly moves is left to lie
-	b.strength += (k - b.strength) * std::min(1.0f, dt / 0.6f);
+	b.strength += (k - b.strength) * std::min(1.0f, dt / (limp ? 0.6f : 0.2f));
 	if (b.known && c.give < 1.0f) { float knock = 0; V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) if (has[i]) m = m + (real[i].v - b.expect[i]) * (1.0f / n); knock = std::sqrt(m.x * m.x + m.y * m.y);   // sideways only: landing is not a wall
-		if (knock > 0.5f) b.strength = std::min(b.strength, c.give); }
-	const float mean = sum / n;
-	k = b.strength; if (c.lost > 0) k *= std::min(1.0f, std::max(0.0f, (c.lost - mean) / (c.lost * 0.4f)));      // Delirium is somewhere the body cannot go (or the other way round): do not drag it there
+		if (knock > 0.5f) { b.strength = std::min(b.strength, limp ? c.give : std::max(c.give, 0.85f)); b.knocks++; } }   // one that is still on its feet keeps most of its strength: a planted foot or a bullet jolts it just as much as a wall, and losing the muscles for half a second is a fall
+	const float mean = sum / n, near = c.lost > 0 ? std::min(1.0f, std::max(0.0f, (c.lost - mean) / (c.lost * 0.4f))) : 1.0f, carry = (limp ? b.strength : 1.0f) * near;   // carry: how much of its own weight it holds up
+	k = b.strength * near;      // Delirium is somewhere the body cannot go (or the other way round): do not drag it there
 	const bool pull = back > 0 && !first; const float f = pull ? 1.0f - std::exp(-back / std::max(0.02f, c.back)) : 0.0f; V3 gv[21], gw[21];
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		CouplePart& o = real[i]; const CouplePart& s = sim[i]; const V3 v0 = o.v, w0 = o.w;
 		const V3 dv = s.v + Cap(e[i] * (1.0f / std::max(0.02f, c.tau)), c.close) - v0, dw = s.w + Cap(r[i] * (1.0f / std::max(0.02f, c.tauAngular)), c.closeAngular) - w0;
 		if (first) { o.v = v0 + dv; o.w = w0 + dw; }
-		else { o.v = v0 + Cap(dv, c.push * dt * k) - gravity * (dt * k); o.w = w0 + Cap(dw, c.pushAngular * dt * k); }   // the muscles carry the weight the game is about to add
+		else { o.v = v0 + Cap(dv, c.push * dt * k) - gravity * (dt * carry); o.w = w0 + Cap(dw, c.pushAngular * dt * k); }   // the muscles carry the weight the game is about to add
 		gv[i] = v0 - s.v; gw[i] = w0 - s.w;
 		if (pull) {                     // and Delirium comes back to the real body (its speed before this push)
 			const float l = len(e[i]), far = l > c.slack ? (l - c.slack) / l : 0.0f;

@@ -16,3 +16,5 @@ extern "C" float cb_step(void* b, const float* cfg, float* sim, float* real, flo
 }
 extern "C" int cb_drama(float d, const char** names, float* v, float* push, float* time) { DramaParam p[16]; const int n = DramaParams(d, p); for (int i = 0; i < n; i++) { names[i] = p[i].name; v[i] = p[i].value; } *push = DramaPush(d); *time = DramaTime(d); return n; }
 extern "C" int cb_moved(void* b) { return ((CoupleBody*)b)->moved; }
+extern "C" void cb_weaken(void* b, float s) { ((CoupleBody*)b)->strength = s; }      // as if it had just been knocked
+extern "C" float cb_strength(void* b) { return ((CoupleBody*)b)->strength; }

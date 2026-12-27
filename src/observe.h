@@ -3,7 +3,7 @@
 #pragma once
 #include "engine.h"
 #include <cstdint>
-enum ProbeRole { kRoleNone = 0, kRoleDamage = 1, kRoleMotionType = 2, kRolePick = 3, kRoleWorld = 4, kRolePush = 5, kRoleImpulse = 6 };
+enum ProbeRole { kRoleNone = 0, kRoleDamage = 1, kRoleMotionType = 2, kRolePick = 3, kRoleWorld = 4, kRolePush = 5, kRoleImpulse = 6, kRoleHit = 7 };
 void ObserveInit(EngineApi* api, void* fitBuild, const char* dir);   // fitBuild may be null (engine missing)
 void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack);
 void ObserveTick();
@@ -51,7 +51,7 @@ struct ExtraCfg {
 	float restMinSeconds = 1.5f;         // never earlier than this
 	float hiddenScale = 0.2f;            // a bone scaled below this fraction counts as cut off
 	// performance
-	float buildMs = 2.0f;                // time per frame for reading the collision around a new ragdoll and handing it to the engine, all ragdolls together (0 = all at once)
+	float buildMs = 3.0f;                // time per frame for reading the collision around a new ragdoll and handing it to the engine, all ragdolls together (0 = all at once)
 	float simRate = 60.0f;               // engine steps per second at most (0 = every frame)
 	float maxDistance = 4000.0f;         // game units; corpses farther from the player are left to the game (0 = no limit)
 	float minFps = 25.0f;                // below this frame rate new corpses are left to the game (0 = off)

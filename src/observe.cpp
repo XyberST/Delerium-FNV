@@ -14,6 +14,7 @@
 #include "drama.h"
 #include "weapon.h"
 #include "hitdata.h"
+#include "probe.h"
 #include "log.h"
 #include "script.h"
 #include <windows.h>
@@ -98,32 +99,42 @@ static volatile LONG g_wake[32], g_ww;                      // collision objects
 static volatile LONG g_lastDmgActor, g_lastDmgTick;
 static volatile LONG g_mtAll, g_mtDyn, g_plDmg, g_mtRingN; static volatile LONG g_mtPtr[128], g_mtTick[128], g_mtVal[128];   // every motion-type call (object, time, new type) for the player diagnostics
 static volatile LONG g_q[16], g_qw, g_qr; static volatile LONG g_lastQ, g_lastQTick;
-static volatile LONG g_hdActor[32], g_hdTick[32], g_hdLoc[32], g_hdFlags[32], g_hdWeap[32], g_hdWType[32], g_hdDmg[32], g_hdProj[32], g_hdN;       // the game's hit data of the latest hits
+static volatile LONG g_hdActor[32], g_hdTick[32], g_hdLoc[32], g_hdFlags[32], g_hdWeap[32], g_hdWType[32], g_hdDmg[32], g_hdProj[32], g_hdN, g_hdHook; static float g_hdAt[32][3];       // the game's hit data of the latest hits
 static volatile LONG g_pushActor[16], g_pushTick[16], g_pushN;
 static bool RecentPush(uint32_t actor, DWORD now, DWORD ms) { for (LONG i = g_pushN - 1; i >= 0 && i >= g_pushN - 16; i--) if ((uint32_t)g_pushActor[i & 15] == actor && now - (DWORD)g_pushTick[i & 15] <= ms) return true; return false; }
 static volatile LONG g_impN, g_driven, g_impMotion[256], g_impTick[256]; static float g_impJ[256][3];   // impulses the game applied to dynamic motions (recorded on any thread, read by the sessions)                                                                         // actors PushActorAway was called for
 // The damage slot runs inside the game's hit handling, whose hit record (see hitdata.h) sits in a caller frame: look through the stack for a pointer to something shaped like that and aimed at this actor.
+static void KeepHit(uint32_t actor, const HitData& h, DWORD now) {
+	const LONG i = (InterlockedIncrement(&g_hdN) - 1) & 31;
+	g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = h.location; g_hdFlags[i] = (LONG)h.flags; g_hdWeap[i] = (LONG)h.weaponId; g_hdWType[i] = h.type; g_hdDmg[i] = h.baseDamage; g_hdProj[i] = h.projectiles; memcpy(g_hdAt[i], h.at, 12);
+}
+// CopyHitData(record) on an actor's process: the game notes every hit there, so this is the sure way to it (v0.47). The scan below stays for when the hook could not be placed.
+static void HitRecorded(uint32_t process, uint32_t record, DWORD now) {
+	uint32_t target = 0, own = 0; HitData h; if (!Rd(record + 4, &target, 4) || target < 0x10000 || !Rd(target + 0x68, &own, 4) || own != process || !ReadHitData(record, target, 0, h)) return;
+	KeepHit(target, h, now); InterlockedIncrement(&g_hdHook);
+	static int said = 0; if (said++ < 40) Log("hit: actor %08X location %d weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f flags %08X", target, h.location, h.weaponId, h.type, h.baseDamage, h.projectiles, h.damage, h.flags);
+}
 static void ScanHitData(uint32_t actor, const uint32_t* stack, DWORD now) {
+	if (g_hdHook > 0) return;
 	HitData h, best; bool found = false;
 	for (int k = 4; k < 4 + 400 && !best.weapon; k++) {
 		uint32_t p = 0; if (!Rd((uint32_t)(uintptr_t)&stack[k], &p, 4)) break;
 		if (ReadHitData(p, actor, stack[3], h) && (!found || h.weapon)) { best = h; found = true; }          // one without a weapon only when there is no better
 	}
 	const char* from = "stack"; if (!best.weapon && LastHitData(actor, h) && h.weapon && (!stack[3] || h.attacker == stack[3]) && !found) { best = h; found = true; from = "process"; }
-	static int said = 0; if (said++ < 40) { if (found) Log("hit data (%s): actor %08X location %d skill %d flags %08X weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f attacker %08X", from, actor, best.location, best.skill, best.flags, best.weaponId, best.type, best.baseDamage, best.projectiles, best.damage, best.attacker); else Log("hit data: none found for actor %08X, attacker %08X", actor, stack[3]); }
+	static int said = 0; if (said++ < 10) { if (found) Log("hit data (%s): actor %08X location %d skill %d flags %08X weapon %08X (type %d, base damage %d, %d projectiles) damage %.1f attacker %08X", from, actor, best.location, best.skill, best.flags, best.weaponId, best.type, best.baseDamage, best.projectiles, best.damage, best.attacker); else Log("hit data: none found for actor %08X, attacker %08X", actor, stack[3]); }
 	if (!found) return;
-	const LONG i = (InterlockedIncrement(&g_hdN) - 1) & 31;
-	g_hdActor[i] = (LONG)actor; g_hdTick[i] = (LONG)now; g_hdLoc[i] = best.location; g_hdFlags[i] = (LONG)best.flags; g_hdWeap[i] = (LONG)best.weaponId; g_hdWType[i] = best.type; g_hdDmg[i] = best.baseDamage; g_hdProj[i] = best.projectiles;
+	KeepHit(actor, best, now);
 }
-struct HitRec { bool ok = false; int loc = -1; uint32_t flags = 0, weap = 0; const char* from = "hit"; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; };
+struct HitRec { bool ok = false; int loc = -1; uint32_t flags = 0, weap = 0; const char* from = "hit"; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; float at[3] = { 0, 0, 0 }; };
 static DWORD LastDamage(uint32_t actor, uint32_t* attacker = nullptr) { const LONG top = g_dmgN; for (LONG i = top - 1; i >= 0 && i >= top - 64; i--) if ((uint32_t)g_dmgActor[i & 63] == actor) { if (attacker) *attacker = (uint32_t)g_dmgAtk[i & 63]; return (DWORD)g_dmgTick[i & 63]; } return 0; }
 static HitRec RecentHit(uint32_t actor, DWORD now) {
 	HitRec r; LONG top = g_hdN;
-	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (int)g_hdLoc[i & 31]; r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
+	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (int)g_hdLoc[i & 31]; memcpy(r.at, g_hdAt[i & 31], 12); r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
 		for (LONG j = i; j >= 0 && j >= top - 32; j--) if ((uint32_t)g_hdActor[j & 31] == actor && (uint32_t)g_hdWeap[j & 31] == r.weap && r.tick - (DWORD)g_hdTick[j & 31] <= 40) r.landed++;   // the pellets of one shot land together
 		if (r.weap || (r.flags & 0x2000)) return r;
 		break; }
-	HitData h; if (DamageTicks(actor, 800) > 0 && LastHitData(actor, h) && h.weapon) { r.ok = true; r.loc = h.location; r.flags = h.flags; r.weap = h.weaponId; r.wtype = h.type; r.dmg = h.baseDamage; r.proj = h.projectiles; r.landed = 1; r.tick = LastDamage(actor); r.from = "last hit"; }   // the game's own note of it
+	HitData h; if (DamageTicks(actor, 800) > 0 && LastHitData(actor, h) && h.weapon) { r.ok = true; r.loc = h.location; memcpy(r.at, h.at, 12); r.flags = h.flags; r.weap = h.weaponId; r.wtype = h.type; r.dmg = h.baseDamage; r.proj = h.projectiles; r.landed = 1; r.tick = LastDamage(actor); r.from = "last hit"; }   // the game's own note of it
 	return r;
 }
 // How hard the latest hit on this actor was (see weapon.h), -1 when the weapon is not a gun or not known.
@@ -143,6 +154,7 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 	if (!g_enabled) return;
 	DWORD now = GetTickCount();
 	if (role == kRoleWorld || role == kRolePick) { uint32_t vt = 0; InterlockedIncrement(&g_worldCalls); if (Rd(thisPtr, &vt, 4) && vt == 0x10C40B4) PickSetWorld(thisPtr); else g_oddVt = (LONG)vt; return; }   // any call on a bhkWorld tells us the physics world
+	if (role == kRoleHit) { if (g_x.hitData) HitRecorded(thisPtr, stack[1], now); return; }
 	if (role == kRoleMotionType && g_ours) return;
 	if (role == kRoleMotionType) { InterlockedIncrement(&g_mtAll); if (stack[1] == 1) InterlockedIncrement(&g_mtDyn); LONG ri = (InterlockedIncrement(&g_mtRingN) - 1) & 127; g_mtPtr[ri] = (LONG)thisPtr; g_mtTick[ri] = (LONG)now; g_mtVal[ri] = (LONG)stack[1]; }
 	if (role == kRoleDamage) { uint32_t pl0 = 0; if (Rd(0x011DEA3C, &pl0, 4) && pl0 == thisPtr) InterlockedIncrement(&g_plDmg); }
@@ -910,6 +922,18 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	{ const float lim = blast ? 12.0f : 6.0f; for (int i = 0; i < 21; i++) { const V3 d = rv[i] - vMean; const float l = len(d); if (l > lim) rv[i] = vMean + d * (lim / l); rv[i] = rv[i] * g_velScale; } vMean = vMean * g_velScale; }
 	int hitPart = 10; V3 hitDir{ 0, 0, 0 }; bool located = false;                              // the kill impulse lands on the part that was hit, so that part moves most relative to the rest
 	if (g_hitLoc) { float best = 0; for (int i = 0; i < 21; i++) { V3 d = rv[i] - vMean; float l = len(d); if (l > best) { best = l; hitPart = i; hitDir = d; } } located = best >= g_hitMin; if (!located) { hitPart = 10; hitDir = { 0, 0, 0 }; } }
+	const char* locFrom = "guessed from the kick";
+	if (g_hitLoc && !s.knock) {                                                                // where the game says it was hit; the kick is only a guess, and the feet and hands win it whenever the body turns
+		const HitRec hr = g_x.hitData ? RecentHit(s.actor, GetTickCount()) : HitRec(); int part = -1;
+		if (hr.ok && !(hr.flags & 0x2000)) {
+			float pp[21][3]; for (int i = 0; i < 21; i++) { pp[i][0] = p[i].x; pp[i][1] = p[i].y; pp[i][2] = p[i].z; }
+			const V3 a = mulMTV(s.rootW.R, V3{ hr.at[0] - s.rootW.T[0], hr.at[1] - s.rootW.T[1], hr.at[2] - s.rootW.T[2] }) * kUnit; const float at[3] = { a.x, a.y, a.z };
+			part = PartOfLocation(hr.loc, at, pp);
+		}
+		if (part >= 0) { hitPart = part; hitDir = rv[part] - vMean; located = true; locFrom = "from the game"; }
+		else if (hitPart == 3 || hitPart == 6 || hitPart == 16 || hitPart == 20) { hitPart = 10; locFrom = "not known, taken for the chest"; }
+		static int said = 0; if (said++ < 200) Log("observe[%u]: hit in the %s (%s)", s.id, PartName(hitPart), locFrom);
+	}
 	const float chestSpeed = len(rv[10]);
 	uint32_t plA = 0; const bool isPlayer = Rd(0x011DEA3C, &plA, 4) && plA == s.actor;
 	// how the game's kill impulse is scaled: by what killed the actor (the weapon of the killing hit) or knocked it down
@@ -1308,7 +1332,7 @@ static bool Step(Session& s) {
 			s.balanceT += dt;
 			if (s.balanceT >= s.balanceFor || g_api->nm_agent_has_fallen(s.agent)) {
 				s.relaxed = true;
-				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance"); }
+				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength); }
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
 				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
 				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;
@@ -1719,6 +1743,7 @@ static void LivingTick() {
 }
 void ObserveTick() {
 	if (!g_enabled) return;
+	{ static bool done = false; if (!done) { done = true; const bool a = ProbeAddLate("HitRecord_High", 0x01087864, 477), b = ProbeAddLate("HitRecord_MiddleHigh", 0x0108904C, 477); Log("hit record hooks: %s", a && b ? "placed" : "NOT placed, hit locations are guessed"); } }
 	const double t0 = NowMs();
 	{ static double last = 0; if (last > 0) { const double d = t0 - last; if (d > 0.1 && d < 1000.0) { const float inst = (float)(1000.0 / d); g_fps = g_fps <= 0 ? inst : g_fps * 0.97f + inst * 0.03f; } } last = t0; }
 	{   // Profile=1: is it Delirium that costs the frames? The frame time while ragdolls run, next to the frame time just before.

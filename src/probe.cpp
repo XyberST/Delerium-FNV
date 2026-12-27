@@ -36,12 +36,14 @@ static int RoleFor(const char* label) {
 	if (strcmp(label, "bhkBlendCollisionObject[44]") == 0) return kRoleMotionType;
 	if (strcmp(label, "bhkWorld[50]") == 0) return kRolePick;
 	if (strncmp(label, "bhkWorld[", 9) == 0) return kRoleWorld;
+	if (strncmp(label, "HitRecord", 9) == 0) return kRoleHit;
 	return kRoleNone;
 }
-static bool AddSlot(const char* label, uint32_t slotAddr) {
+static bool Executable(uint32_t a) { MEMORY_BASIC_INFORMATION m; return VirtualQuery((void*)a, &m, sizeof m) && m.State == MEM_COMMIT && (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)); }
+static bool AddSlot(const char* label, uint32_t slotAddr, bool late = false) {
 	if (g_n >= kMaxProbes) return false;
 	uint32_t orig = *(volatile uint32_t*)slotAddr;
-	if (orig < 0x401000 || orig > 0xFDE58B) return false;                      // not a code pointer: leave it alone
+	if (late ? !Executable(orig) : (orig < 0x401000 || orig > 0xFDE58B)) return false;                      // not a code pointer: leave it alone
 	uint32_t idx = (uint32_t)g_n; Probe& pr = g_probes[idx]; memset(&pr, 0, sizeof pr);
 	snprintf(pr.label, sizeof pr.label, "%s", label); pr.slotAddr = slotAddr; pr.original = orig; pr.role = RoleFor(label);
 	uint8_t* t = EmitThunk(idx, orig); if (!t) return false;
@@ -61,3 +63,4 @@ int ProbesInstall(const char* ini) {
 	}
 	return ok;
 }
+bool ProbeAddLate(const char* label, unsigned vtable, unsigned slot) { return AddSlot(label, vtable + 4 * slot, true); }

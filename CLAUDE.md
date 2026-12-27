@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/main.cpp` as the "DeliriumFNV X loading" string. Current version: **0.45**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.46**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -64,6 +64,7 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
+- v0.46: no gameplay change. Defender flagged the v0.45 zip as Trojan:Script/Wacatac.H!ml (a machine-learning guess; most likely a false alarm, VirusTotal result still to come). Both DLLs now have version info, the engine commit, Rust and the actions are pinned in build.yml, the release lists SHA-256 sums, and pushes that only touch *.md or tools/ do not rebuild.
 - v0.45 (not confirmed in game yet): HeavyKick 7 (4.5 knocked Li'l Devil kills straight down at 4.9-5.7 m/s); a staggering body's whole-body turn is held to 2.5 rad/s (`Calm`); BulletMaxSpeed holds for the final start speed (running speed and impulse scale used to come on top: 8.6 m/s for a man running at 4.7), or the running speed if that is higher. Every kill logs "stood for X of Y s (time was up | lost its balance)".
 - `tools/stagger_test.py` was wrong before v0.45: it (and drama_test) handed CoupleCfg 11 of its 14 floats, the rest was random memory. It now also rolls the engine's dice per kill and uses a fresh process for each. Repeatable results: a kick of one part up to 12 m/s hardly matters; turning 3x as fast (2.5-7.5 rad/s) or starting above 3 m/s brings it down early. Earlier numbers from it are void.
 - Open: in some kills the simulated body sinks up to 0.5 m below the real one before a resync.

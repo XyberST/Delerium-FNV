@@ -19,7 +19,7 @@ struct CoupleCfg {
 struct CoupleBody {                                   // 21 parts, metres, the actor's root frame
 	int parent[21]; V3 toParentJoint[21], toJoint[21];   // the joint with the parent, in the parent's frame and in the part's own
 	float apart = 0, since = 99; int moved = 0;                   // how long they have been that far apart (s); times it was put back
-	float strength = 1.0f; int knocks = 0; float age = 0, stand = 0, helped = 0; V3 expect[21]; bool known = false;   // the speed each body should have had by now, had nothing got in its way
+	float strength = 1.0f; int knocks = 0; float age = 0, stand = 0, helped = 0; V3 owedPush{ 0, 0, 0 }, owedTurn{ 0, 0, 0 }; V3 expect[21]; bool known = false;   // the speed each body should have had by now, had nothing got in its way
 };
 struct CouplePart { V3 p, v, w; Q q; };
 // sim: Delirium's parts (changed: pulled back, when 'back' > 0 seconds have been simulated). real: the game's (changed: the new v and w). has: parts with a body of their own that is being driven.

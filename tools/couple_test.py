@@ -14,7 +14,7 @@ for i in range(21):
     p,q=(f*3)(),(f*4)(); L.nm_build_part_frame(base,i,p,q); rots+=q[:]
 fit=P(L.nm_build_remap(base,fa(J0),fa(rots),C.c_uint32(0x1FFFFF)))
 N=21
-CP=C.CDLL(os.path.abspath(sys.argv[2])); CP.cb_new.restype=P; CP.cb_step.restype=f; CP.cb_strength.restype=f; CP.cb_strength.argtypes=[P]; CP.cb_weaken.argtypes=[P,f]
+CP=C.CDLL(os.path.abspath(sys.argv[2])); CP.cb_new.restype=P; CP.cb_step.restype=f; CP.cb_helped.restype=C.c_float; CP.cb_helped.argtypes=[C.c_void_p]; CP.cb_strength.restype=f; CP.cb_strength.argtypes=[P]; CP.cb_weaken.argtypes=[P,f]
 def qm(a,b):
     ax,ay,az,aw=a.T; bx,by,bz,bw=b.T
     return np.stack([aw*bx+ax*bw+ay*bz-az*by,aw*by-ax*bz+ay*bw+az*bx,aw*bz+ax*by-ay*bx+az*bw,aw*bw-ax*bx-ay*by-az*bz],-1)

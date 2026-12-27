@@ -18,3 +18,4 @@ extern "C" int cb_drama(float d, const char** names, float* v, float* push, floa
 extern "C" int cb_moved(void* b) { return ((CoupleBody*)b)->moved; }
 extern "C" void cb_weaken(void* b, float s) { ((CoupleBody*)b)->strength = s; }      // as if it had just been knocked
 extern "C" float cb_strength(void* b) { return ((CoupleBody*)b)->strength; }
+extern "C" float cb_helped(void* b) { return ((CoupleBody*)b)->helped; }

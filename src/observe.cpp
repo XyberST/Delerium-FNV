@@ -205,7 +205,7 @@ struct Session {
 	float tr[21 * 7]{}, prev[21 * 3]{}, driveErr = 0;
 	std::map<uint32_t, V3> wrote;                               // game-world bone translation we last wrote
 	std::vector<uint32_t> cos; LONG wakeSeen = 0;
-	float balanceT = 0, balanceFor = 0; bool relaxed = false, kneel = false;
+	float balanceT = 0, balanceFor = 0; bool relaxed = false, kneel = false; float pelvis0 = 0;
 	float realFast = 99, simTime = 0, simAcc = 0, calmT = 0, rt = 0, floorDrop = 0; int kind = 0;             // simulated seconds; step accumulator; calm time; reaction clock; metres to the floor if airborne; 0 normal 1 burn 2 shock 3 thrown 4 fall
 	bool nodeBurn = false, nodeShock = false; int dotCount = 0; float lastFastest = 0;
 	std::vector<ScriptMsg> smsgs;                                // messages from reaction scripts this session uses (timeline value = index)
@@ -674,8 +674,8 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	}
 	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? DramaPush(g_x.drama) : 1.0f;
 	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
-	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.3 s, and when it is meant to sink to its knees
-		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.3f));
+	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.5 s, and when it is meant to sink to its knees
+		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.5f));
 	}
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
@@ -1096,7 +1096,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		if (headless) Log("observe[%u]: headless, stays up for about %.1f s", s.id, s.balanceFor); s.relaxed = false;
 		if (crip) { s.balanceFor = g_x.staggerSeconds * (0.85f + 0.3f * rr); s.throes = false; Log("observe[%u]: crippled, staggering on it for %.1f s before going down", s.id, s.balanceFor); }
 		g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", (float)g_balanceSteps);
-		health = g_balanceHealth; s.balancing = true;                                             // 100 or more keeps the body upright until we tell it to relax
+		health = g_balanceHealth; s.balancing = true; s.pelvis0 = p[0].z;                                             // 100 or more keeps the body upright until we tell it to relax
 		if (!g_balancePush) { dir[0] = dir[1] = dir[2] = 0.0f; }
 		if (s.kind == 1) {                                                                       // burning: arms windmill while it staggers, then it writhes on the ground
 			s.balanceFor = g_x.burnBalanceSeconds * (0.7f + 0.6f * rr); const float t = s.balanceFor + 0.05f;
@@ -1350,7 +1350,7 @@ static bool Step(Session& s) {
 			s.balanceT += dt;
 			if (s.balanceT >= s.balanceFor || g_api->nm_agent_has_fallen(s.agent)) {
 				s.relaxed = true;
-				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f, lifted %.1f m/s in all)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength, s.couple.helped); }
+				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f, lifted %.1f m/s in all; the pelvis was %.2f m up at the start and is %.2f m up now)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength, s.couple.helped, s.pelvis0, s.tr[2]); }
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
 				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
 				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;

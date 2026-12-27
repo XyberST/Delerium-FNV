@@ -21,7 +21,9 @@ static void HoldUp(CoupleBody& b, CouplePart* real, const bool* has, float dt, f
 	const float lift = h < b.stand ? std::max(0.0f, std::min(12.0f, 80.0f * (b.stand - h) - 12.0f * m.z)) * share * dt : 0.0f;
 	V3 up = real[11].p - (real[3].p + real[6].p) * 0.5f; const float ul = len(up); if (ul < 0.2f) return; up = up * (1.0f / ul);
 	V3 a = V3{ up.y, -up.x, 0 } * 40.0f - L * (1.5f / std::max(0.1f, I)) * 9.0f; a.z = 0; a = Cap(a, 20.0f * share) * dt; b.helped += lift;
-	for (int i = 0; i < 21; i++) if (has[i]) { real[i].v = real[i].v + cross(a, real[i].p - c) + V3{ 0, 0, lift }; real[i].w = real[i].w + a; }
+	V3 push{ -m.x, -m.y, 0 }; const float vh = len(push); push = vh > 1.0f ? push * (std::min(vh - 1.0f, 5.0f * share * dt) / vh) : V3{ 0, 0, 0 }; push.z = lift;      // held up, it would run on for metres: anything over a walk is slowed down
+	b.owedPush = b.owedPush + push; b.owedTurn = b.owedTurn + a;
+	for (int i = 0; i < 21; i++) if (has[i]) { real[i].v = real[i].v + cross(a, real[i].p - c) + push; real[i].w = real[i].w + a; }
 }
 float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* real, const bool* has, float dt, float back, bool limp, bool first, V3 gravity, float* worst, int* worstPart) {
 	float sum = 0, mx = 0, speed = 0; int n = 0, mp = -1; V3 e[21], r[21];
@@ -67,6 +69,11 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 		for (int i = 0; i < 21; i++) { const int p = b.parent[i]; if (p >= 0 && p < i) sim[i].p = sim[p].p + rot(sim[p].q, b.toParentJoint[i]) - rot(sim[i].q, b.toJoint[i]); }   // its joints stay together
 		for (int i = 0; i < 21; i++) if (has[i]) off = off + (want[i] - sim[i].p) * (1.0f / n);
 		for (int i = 0; i < 21; i++) sim[i].p = sim[i].p + off;     // the chain hangs off the pelvis, which may have no body: the whole of it is put where the real bodies are
+	}
+	if (pull) {                                                                                 // Delirium gets the same help, or it stays down with its knees bent and drags the real body back to it
+		V3 q{ 0, 0, 0 }; for (int i = 0; i < 21; i++) q = q + sim[i].p * (1.0f / 21.0f);
+		if (!limp) for (int i = 0; i < 21; i++) { sim[i].v = sim[i].v + cross(b.owedTurn, sim[i].p - q) + b.owedPush; sim[i].w = sim[i].w + b.owedTurn; }
+		b.owedPush = b.owedTurn = V3{ 0, 0, 0 };
 	}
 	if (c.hold > 0 && !limp && !first) HoldUp(b, real, has, dt, c.hold);
 	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;

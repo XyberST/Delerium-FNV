@@ -6,7 +6,12 @@ import sys, couple_test as H, numpy as np, ctypes as C
 L=H.L; f=H.f; fa=H.fa; FPS=60; BAL=2.5; T=2.5; N0=int(sys.argv[3]) if len(sys.argv)>3 else 0; N=32
 # name, engine parameters on top of drama.h's, what kind of kill it is: speed it starts at, share of the made-up turn, range of the kick, a wall behind it, whole body thrown (health 1: v0.43's big gun)
 G=dict(fps=120,limp=.06,game=4.2,turn=1.8)      # as the v0.46 log has it: limp for 30-60 ms while the game's own kick carries it at 4-5 m/s and turns it at up to 4.4 rad/s
-K={'h':[('as in game',{},G),('knocked at 0.02 s',{},dict(G,knock=(.02,))),('knocked, foot',{},dict(G,knock=(.02,),told=3)),('jolted 0.8 m/s',{},dict(G,jolt=.8)),('told: foot',{},dict(G,told=3))],
+M=dict(G,rate=60); W=dict(M,push=.4,lift=.5)      # W: a game whose bodies are harder to hold up than the stand-in's
+K={'k':[('120 fps',{},M),('slow motion',{},dict(M,fps=330)),('hard',{},W),('hard, slow motion',{},dict(W,fps=330))],
+ 'l':[('120 fps, held',{},dict(M,hold=1)),('slow motion, held',{},dict(M,fps=330,hold=1)),('hard, held',{},dict(W,hold=1)),('hard, slow, held',{},dict(W,fps=330,hold=1)),('hard, half held',{},dict(W,hold=.5))],
+ 'j':[('118 fps, rate 120',{},dict(G,fps=118,rate=120)),('124 fps, rate 120',{},dict(G,fps=124,rate=120)),('330 fps, rate 120',{},dict(G,fps=330,rate=120)),('330 fps, rate 60',{},dict(G,fps=330,rate=60)),('60 fps',{},dict(G,fps=60,rate=120))],
+ 'i':[('as in game',{},G),('slow motion',{},dict(G,fps=360,every=3)),('slow, step each frame',{},dict(G,fps=360)),('80% of the lift',{},dict(G,lift=.8)),('60% of the lift',{},dict(G,lift=.6))],
+ 'h':[('as in game',{},G),('knocked at 0.02 s',{},dict(G,knock=(.02,))),('knocked, foot',{},dict(G,knock=(.02,),told=3)),('jolted 0.8 m/s',{},dict(G,jolt=.8)),('told: foot',{},dict(G,told=3))],
  'f':[('as in game',{},G),('up again',{},dict(G,again=1)),('held upright 10',{},dict(G,assist=10)),('held upright 25',{},dict(G,assist=25)),('both, 25',{},dict(G,again=1,assist=25))],
  'g':[('as in game',{},G),('limp 30 ms',{},dict(G,limp=.03)),('no speed left',{},dict(G,drift=.8)),('no turn left',{},dict(G,left=0)),('no turn, 0.8 m/s',{},dict(G,left=0,drift=.8))],
  'e':[('60 fps',{},{}),('120 fps',{},dict(fps=120)),('limp 35 ms first',{},dict(fps=120,limp=.035)),('limp 70 ms first',{},dict(fps=120,limp=.07)),('limp 120 ms first',{},dict(fps=120,limp=.12))],
@@ -30,7 +35,7 @@ def job(a):
     for k_,v_ in {**dict(shotMaxSteps=12),**par}.items(): L.nm_set_task_param(b'NMShot_Standing',b'*',k_.encode(),f(v_))
     an=R.uniform(0,2*np.pi); d=np.array([np.cos(an),np.sin(an),0]); part=int(R.integers(1,7) if R.random()<.5 else R.integers(7,21)); kick=R.uniform(*k['kick']); om=np.cross([0,0,1],d)*min(R.uniform(0,2.5)*turn,k.get('cap',99))
     H.CP.cb_mask(C.c_uint(k.get('mask',0x1FFFFF))); told[0]=k.get('told',10); FPS=k.get('fps',60); hold[0]=k.get('limp',0)>0
-    r=H.Run(dict(wall=0,v=d*drift,dir=d,health=k['health'],bal=BAL if k['health']>1 else 0),'new',FPS,fat=1.2,p=dict(cfg=[18*pu.value,60*pu.value,.08,.12,1.5,6,.12,.5,.02,.1,.3,1,.5,.2]))
+    r=H.Run(dict(wall=0,v=d*drift,dir=d,health=k['health'],bal=BAL if k['health']>1 else 0),'new',FPS,fat=1.2,p=dict(cfg=[18*pu.value*k.get('push',1),60*pu.value*k.get('push',1),.08,.12,1.5,6,.12,.5,.02,.1,.3,1,.5,.2,k.get('hold',0)],every=k.get('every',1),rate=k.get('rate')))
     x,Q,V,W=r.st(); V=V+d*kick*np.maximum(0,1-np.linalg.norm(x-x[part],axis=1)/.4)[:,None]; c=(x*r.m[:,None]).sum(0)/r.m.sum(); V=V+np.cross(om,x-c); W=W+om
     V=V-(V*r.m[:,None]).sum(0)/r.m.sum()+d*drift
     r.setv(V,W)
@@ -44,7 +49,9 @@ def job(a):
     for i in range(int(T*FPS)):
         if hasattr(r,'cb') and any(abs(i/FPS-q)<.5/FPS for q in k.get('knock',())): H.CP.cb_weaken(r.cb,f(.1))
         if k.get('jolt') and i==2: x,Q,V,W=r.st(); r.setv(V-d*k['jolt'],W)      # what the game does to it from outside
-        r.frame(); x=r.st()[0]; low=min(low,H.CP.cb_strength(r.cb)); g=min(np.linalg.norm(x[h]-x[p_]) for h in (16,20) for p_ in (8,9,10)); hold_t+=(g<.2 and .3<(i+1)/FPS)/FPS
+        r.frame(); x=r.st()[0]
+        if 'lift' in k: x,Q,V,W=r.st(); r.setv(V-np.array([0,0,9.81])*(1-k['lift'])/FPS,W)      # the game pulls harder than the plugin reckons
+        low=min(low,H.CP.cb_strength(r.cb)); g=min(np.linalg.norm(x[h]-x[p_]) for h in (16,20) for p_ in (8,9,10)); hold_t+=(g<.2 and .3<(i+1)/FPS)/FPS
         if r.relaxed and k.get('again') and i/FPS<BAL-.4 and x[0,2]>.55 and again<4:      # lost its balance but still up: another try
             again+=1; r.relaxed=False; L.nm_agent_task_shot(r.a,r.w,None,10,fa(x[10]),fa(d*0),f(120))
         if k.get('assist') and not r.relaxed: upright(r,k['assist'],1/FPS); x=r.st()[0]

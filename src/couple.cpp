@@ -9,9 +9,24 @@ static V3 Turn(Q to, Q from) {                        // rotation vector from on
 }
 static Q Turned(Q q, V3 r) { const float a = len(r); if (a < 1e-6f) return q; const float s = std::sin(a * 0.5f) / a; return norm(mul(Q{ r.x * s, r.y * s, r.z * s, std::cos(a * 0.5f) }, q)); }
 
+// Holds up a body that is fighting to stay on its feet. It adds the same speed to every part and a turn about the middle, never more than a bit over 1 g, so the steps and the stumbling stay the engine's own.
+static void HoldUp(CoupleBody& b, CouplePart* real, const bool* has, float dt, float share) {
+	const float foot = std::min(real[3].p.z, real[6].p.z), h = real[0].p.z - foot;
+	if (b.stand <= 0) { const float l = len(real[0].p - real[1].p) + len(real[1].p - real[2].p) + len(real[2].p - real[3].p), r = len(real[0].p - real[4].p) + len(real[4].p - real[5].p) + len(real[5].p - real[6].p); b.stand = 0.9f * std::max(l, r); }
+	V3 c{ 0, 0, 0 }, m{ 0, 0, 0 }, L{ 0, 0, 0 }; float n = 0, I = 0;
+	for (int i = 0; i < 21; i++) if (has[i]) { c = c + real[i].p; m = m + real[i].v; n += 1; }
+	if (n < 6) return; c = c * (1.0f / n); m = m * (1.0f / n);
+	for (int i = 0; i < 21; i++) if (has[i]) { const V3 y = real[i].p - c; L = L + cross(y, real[i].v - m); I += dot(y, y); }
+	if (foot > 0.45f || m.z < -2.5f) return;                                                     // off the ground (the floor it died on is at 0): nothing to stand on, so nothing holds it
+	const float lift = h < b.stand ? std::max(0.0f, std::min(12.0f, 80.0f * (b.stand - h) - 12.0f * m.z)) * share * dt : 0.0f;
+	V3 up = real[11].p - (real[3].p + real[6].p) * 0.5f; const float ul = len(up); if (ul < 0.2f) return; up = up * (1.0f / ul);
+	V3 a = V3{ up.y, -up.x, 0 } * 40.0f - L * (1.5f / std::max(0.1f, I)) * 9.0f; a.z = 0; a = Cap(a, 20.0f * share) * dt; b.helped += lift;
+	for (int i = 0; i < 21; i++) if (has[i]) { real[i].v = real[i].v + cross(a, real[i].p - c) + V3{ 0, 0, lift }; real[i].w = real[i].w + a; }
+}
 float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* real, const bool* has, float dt, float back, bool limp, bool first, V3 gravity, float* worst, int* worstPart) {
 	float sum = 0, mx = 0, speed = 0; int n = 0, mp = -1; V3 e[21], r[21];
-	for (int i = 0; i < 21; i++) if (has[i]) { e[i] = sim[i].p - real[i].p; r[i] = Turn(sim[i].q, real[i].q); const float l = len(e[i]); sum += l; speed += len(sim[i].v); n++; if (l > mx) { mx = l; mp = i; } }
+	b.age = back > 0 || first ? 0.0f : b.age + dt;                                               // the engine does not step every frame: between its steps the target goes on at its last speed
+	for (int i = 0; i < 21; i++) if (has[i]) { e[i] = sim[i].p + sim[i].v * b.age - real[i].p; r[i] = Turn(b.age > 0 ? Turned(sim[i].q, sim[i].w * b.age) : sim[i].q, real[i].q); const float l = len(e[i]); sum += l; speed += len(sim[i].v); n++; if (l > mx) { mx = l; mp = i; } }
 	if (worst) *worst = mx;
 	if (worstPart) *worstPart = mp;
 	if (!n) return 0;
@@ -53,6 +68,7 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 		for (int i = 0; i < 21; i++) if (has[i]) off = off + (want[i] - sim[i].p) * (1.0f / n);
 		for (int i = 0; i < 21; i++) sim[i].p = sim[i].p + off;     // the chain hangs off the pelvis, which may have no body: the whole of it is put where the real bodies are
 	}
+	if (c.hold > 0 && !limp && !first) HoldUp(b, real, has, dt, c.hold);
 	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;
 	b.known = true; return sum / n;
 }

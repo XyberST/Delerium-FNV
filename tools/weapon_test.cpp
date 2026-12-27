@@ -22,5 +22,9 @@ int main() {
 	W(hit + 0xC, 45); W(hit + 0x10, -1); Is("no location, unarmed skill", ReadHitData(hit, npc, me, h), 1, 1); W(gun + 4, (uint8_t)0x18); Is("not a weapon form", ReadHitData(hit, npc, me, h), 0, 0); W(proc + 0x28, 3u); Is("a far actor's process is left alone", LastHitData(npc, h), 0, 0);
 	{ float pp[21][3] = {}; for (int i = 0; i < 21; i++) pp[i][2] = i == 0 ? 1.0f : i >= 7 && i <= 10 ? 1.0f + 0.12f * (i - 6) : 0.0f; const float low[3] = { 0, 0, 1.02f }, high[3] = { 0, 0, 1.5f }, far_[3] = { 50, 0, 0 };
 	Is("torso hit low: pelvis", PartOfLocation(0, low, pp), 0, 0); Is("torso hit high: chest", PartOfLocation(0, high, pp), 10, 10); Is("torso, no usable point", PartOfLocation(0, far_, pp), 9, 9); Is("right leg", PartOfLocation(11, nullptr, nullptr), 5, 5); Is("weapon hit: not known", PartOfLocation(14, nullptr, nullptr), -1, -1); Is("none", PartOfLocation(-1, nullptr, nullptr), -1, -1); }
+	{ const float pp[21][3] = { {0,0,1.0f},{0,.1f,.75f},{0,.1f,.35f},{.05f,.1f,.05f},{0,-.1f,.75f},{0,-.1f,.35f},{.05f,-.1f,.05f},{0,0,1.1f},{0,0,1.2f},{0,0,1.3f},{0,0,1.4f},{0,0,1.55f},{0,0,1.7f},{0,.1f,1.45f},{0,.25f,1.3f},{0,.27f,1.05f},{0,.28f,.85f},{0,-.1f,1.45f},{0,-.25f,1.3f},{0,-.27f,1.05f},{0,-.28f,.85f} };
+	const float d[3] = { -1, 0, 0 }; struct { const char* n; float y, z; int lo, hi; } c[] = { {"aim at the chest",0,1.4f,10,10},{"aim at the belly",0,1.13f,0,8},{"aim at the head",0,1.72f,12,12},{"aim at a shin",.1f,.35f,2,2},{"aim at a forearm",-.27f,1.05f,19,19},{"aim well past it",1.5f,1.2f,-1,-1} };
+	for (auto& k : c) { const float o[3] = { 5, k.y, k.z }; Is(k.n, PartOnRay(o, d, pp), k.lo, k.hi); }
+	const float o[3] = { -5, 0, 1.4f }; Is("aim away from it", PartOnRay(o, d, pp), -1, -1); }
 	printf("%d failed\n", bad); return bad != 0;
 }

@@ -88,9 +88,10 @@ class Run:
         if not hasattr(s,'cb'):
             s.cb=P(CP.cb_new((C.c_int32*21)(*s.par),fa([a if a is not None else [0,0,0] for a in s.lp]),fa(s.la))); s.n=0; s.acc2=0
         s.n+=1; s.acc2+=dt; back=0; every=s.p.get('every',1)
-        if s.n%every==0 or s.n<=2: L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
+        rate=s.p.get('rate')      # as observe.cpp does it: the engine steps once that much time has gathered
+        if (s.acc2>=1/rate-1e-9 or s.n<=2) if rate else (s.n%every==0 or s.n<=2): L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
         X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); A=fa(np.concatenate([X,QQ,av,aw],1)); B=fa(np.concatenate([x,Q,v,w],1)); wr=f()
-        cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==14; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
+        cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==15; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
         b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float),b[:,10:13].astype(float))
         if back: L.nm_agent_set_part_states(s.a,A,21)
         m=CP.cb_moved(s.cb)

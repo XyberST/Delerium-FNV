@@ -67,7 +67,7 @@ void ObserveInit(EngineApi* api, void* fit, const char* dir) {
 }
 
 // ---- death detection (runs inside the probe thunks: tiny and lock-free) ----
-static volatile LONG g_dmgActor[64], g_dmgTick[64], g_dmgN, g_dmgAtk[64];
+static volatile LONG g_dmgActor[64], g_dmgTick[64], g_dmgN, g_dmgAtk[64]; static float g_dmgRay[64][6];      // and, for a hit by the player, where the camera was and which way it looked (all 0 = not known)
 static std::map<uint32_t, DWORD> g_deadSince;    // when an actor was first seen dead (forgotten when it is seen alive): shooting a limb off an old corpse makes the same calls as a kill
 static std::map<uint32_t, DWORD> g_dyingSince;   // actors seen going from alive to dying or dead, waiting for their kill burst
 static std::map<uint32_t, DWORD> g_refusedLarge; static float g_lodScale = 1.0f; static double g_frameMs = 0;
@@ -128,6 +128,10 @@ static void ScanHitData(uint32_t actor, const uint32_t* stack, DWORD now) {
 }
 struct HitRec { bool ok = false; int loc = -1; uint32_t flags = 0, weap = 0; const char* from = "hit"; int wtype = -1, dmg = 0, proj = 0, landed = 0; DWORD tick = 0; float at[3] = { 0, 0, 0 }; };
 static DWORD LastDamage(uint32_t actor, uint32_t* attacker = nullptr) { const LONG top = g_dmgN; for (LONG i = top - 1; i >= 0 && i >= top - 64; i--) if ((uint32_t)g_dmgActor[i & 63] == actor) { if (attacker) *attacker = (uint32_t)g_dmgAtk[i & 63]; return (DWORD)g_dmgTick[i & 63]; } return 0; }
+static bool LastAim(uint32_t actor, DWORD now, float* ray) {      // the player's aim when the latest hit on this actor landed
+	const LONG top = g_dmgN; for (LONG i = top - 1; i >= 0 && i >= top - 64; i--) if ((uint32_t)g_dmgActor[i & 63] == actor) { memcpy(ray, g_dmgRay[i & 63], 24); const float l = ray[3] * ray[3] + ray[4] * ray[4] + ray[5] * ray[5]; return now - (DWORD)g_dmgTick[i & 63] < 1000 && std::fabs(l - 1.0f) < 0.05f; }
+	return false;
+}
 static HitRec RecentHit(uint32_t actor, DWORD now) {
 	HitRec r; LONG top = g_hdN;
 	for (LONG i = top - 1; i >= 0 && i >= top - 32; i--) if ((uint32_t)g_hdActor[i & 31] == actor && now - (DWORD)g_hdTick[i & 31] <= 800) { r.ok = true; r.loc = (int)g_hdLoc[i & 31]; memcpy(r.at, g_hdAt[i & 31], 12); r.flags = (uint32_t)g_hdFlags[i & 31]; r.weap = (uint32_t)g_hdWeap[i & 31]; r.wtype = (int)g_hdWType[i & 31]; r.dmg = (int)g_hdDmg[i & 31]; r.proj = (int)g_hdProj[i & 31]; r.tick = (DWORD)g_hdTick[i & 31];
@@ -162,7 +166,10 @@ void ObserveOnHit(int role, uint32_t thisPtr, const uint32_t* stack) {
 	if (role == kRolePush) { LONG pi = (InterlockedIncrement(&g_pushN) - 1) & 15; g_pushActor[pi] = (LONG)stack[1]; g_pushTick[pi] = (LONG)now; static int ps = 0; if (ps++ < 8) { float f; memcpy(&f, &stack[5], 4); Log("push: PushActorAway on actor %08X, force %.1f", stack[1], f); } return; }
 	if (role == kRoleDamage && g_x.hitData) ScanHitData(thisPtr, stack, now);
 	if (role == kRoleDamage && !g_x.playerDeath) { uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl == thisPtr) return; }
-	if (role == kRoleDamage) { g_lastDmgActor = (LONG)thisPtr; g_lastDmgTick = (LONG)now; LONG di = InterlockedIncrement(&g_dmgN) - 1; g_dmgActor[di & 63] = (LONG)thisPtr; g_dmgTick[di & 63] = (LONG)now; g_dmgAtk[di & 63] = (LONG)stack[3]; }
+	if (role == kRoleDamage) { g_lastDmgActor = (LONG)thisPtr; g_lastDmgTick = (LONG)now; LONG di = InterlockedIncrement(&g_dmgN) - 1;
+		{ float* ray = g_dmgRay[di & 63]; memset(ray, 0, 24); uint32_t pl = 0, sg = 0, cam = 0; WorldXform c;
+			if (g_x.aimHit && stack[3] && Rd(0x011DEA3C, &pl, 4) && pl == stack[3] && Rd(0x011DEB7C, &sg, 4) && sg && Rd(sg + 0xAC, &cam, 4) && cam && NodeWorld(cam, c)) { memcpy(ray, c.T, 12); ray[3] = c.R[0]; ray[4] = c.R[3]; ray[5] = c.R[6]; } }      // a camera looks along its own x axis
+		g_dmgActor[di & 63] = (LONG)thisPtr; g_dmgTick[di & 63] = (LONG)now; g_dmgAtk[di & 63] = (LONG)stack[3]; }
 	else if (role == kRoleMotionType && (stack[1] == 1 || stack[1] == 2 || stack[1] == 3 || stack[1] == 6) && now - (DWORD)g_lastDmgTick > 100) { LONG w = InterlockedIncrement(&g_ww) - 1; g_wake[w & 31] = (LONG)thisPtr; }
 	else if (role == kRoleMotionType && stack[1] == 1 /* dynamic */ && now - (DWORD)g_lastDmgTick <= 100) {
 		LONG a = g_lastDmgActor;
@@ -198,7 +205,7 @@ struct Session {
 	float tr[21 * 7]{}, prev[21 * 3]{}, driveErr = 0;
 	std::map<uint32_t, V3> wrote;                               // game-world bone translation we last wrote
 	std::vector<uint32_t> cos; LONG wakeSeen = 0;
-	float balanceT = 0, balanceFor = 0; bool relaxed = false;
+	float balanceT = 0, balanceFor = 0; bool relaxed = false, kneel = false;
 	float realFast = 99, simTime = 0, simAcc = 0, calmT = 0, rt = 0, floorDrop = 0; int kind = 0;             // simulated seconds; step accumulator; calm time; reaction clock; metres to the floor if airborne; 0 normal 1 burn 2 shock 3 thrown 4 fall
 	bool nodeBurn = false, nodeShock = false; int dotCount = 0; float lastFastest = 0;
 	std::vector<ScriptMsg> smsgs;                                // messages from reaction scripts this session uses (timeline value = index)
@@ -667,6 +674,9 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	}
 	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? DramaPush(g_x.drama) : 1.0f;
 	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
+	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.3 s, and when it is meant to sink to its knees
+		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.3f));
+	}
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
@@ -814,7 +824,7 @@ static void DoAct(Session& s, int a, float v) {
 		g_api->nm_msg_begin(s.agent, "rollDownStairs"); g_api->nm_msg_set_bool(s.agent, "start", 1); g_api->nm_msg_set_bool(s.agent, "useCustomRollDir", 1); g_api->nm_msg_set_vec3(s.agent, "customRollDir", d);
 		g_api->nm_msg_set_float(s.agent, "stiffness", K * 0.8f); g_api->nm_msg_set_float(s.agent, "forcemag", 0.55f); g_api->nm_msg_set_float(s.agent, "m_armReachAmount", 1.0f); g_api->nm_msg_set_float(s.agent, "m_useArmToSlowDown", 1.0f); g_api->nm_msg_set_float(s.agent, "asymmetry", 0.2f);
 		g_api->nm_msg_set_float(s.agent, "stiffnessDecayTarget", 4.0f); g_api->nm_msg_set_float(s.agent, "stiffnessDecayTime", 1.0f); g_api->nm_msg_send(s.agent, s.world); } break;
-	case A_KNEES:                                                                               // the knees go: legs lose their strength while the body still tries to keep upright
+	case A_KNEES: s.kneel = true;                                                                              // the knees go: legs lose their strength while the body still tries to keep upright
 		MsgB(s, "setStiffness").t("mask", "lb").f("bodyStiffness", 2.5f).f("damping", 1.0f).send();
 		g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", 2); g_api->nm_msg_set_float(s.agent, "amount", 1.0f); g_api->nm_msg_send(s.agent, s.world);
 		g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", 5); g_api->nm_msg_set_float(s.agent, "amount", 1.0f); g_api->nm_msg_send(s.agent, s.world); break;
@@ -930,8 +940,16 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			const V3 a = mulMTV(s.rootW.R, V3{ hr.at[0] - s.rootW.T[0], hr.at[1] - s.rootW.T[1], hr.at[2] - s.rootW.T[2] }) * kUnit; const float at[3] = { a.x, a.y, a.z };
 			part = PartOfLocation(hr.loc, at, pp);
 		}
-		if (part >= 0) { hitPart = part; hitDir = rv[part] - vMean; located = true; locFrom = "from the game"; }
-		else if (hitPart == 3 || hitPart == 6 || hitPart == 16 || hitPart == 20) { hitPart = 10; locFrom = "not known, taken for the chest"; }
+		if (part >= 0) locFrom = "from the game";
+		else {                                                                                 // no record: what the player's crosshair was on, against the pose it was shot in
+			float ray[6], pp[21][3]; for (int i = 0; i < 21; i++) { pp[i][0] = s.p0[i].x; pp[i][1] = s.p0[i].y; pp[i][2] = s.p0[i].z; }
+			if (!blast && LastAim(s.actor, GetTickCount(), ray)) {
+				const V3 o = mulMTV(s.rootW.R, V3{ ray[0] - s.rootW.T[0], ray[1] - s.rootW.T[1], ray[2] - s.rootW.T[2] }) * kUnit, d = mulMTV(s.rootW.R, V3{ ray[3], ray[4], ray[5] }); const float oo[3] = { o.x, o.y, o.z }, dd[3] = { d.x, d.y, d.z };
+				part = PartOnRay(oo, dd, pp); locFrom = part >= 0 ? "from your aim" : "your aim was off it, guessed from the kick";
+			}
+		}
+		if (part >= 0) { hitPart = part; hitDir = rv[part] - vMean; located = true; }
+		else if (hitPart == 2 || hitPart == 3 || hitPart == 5 || hitPart == 6 || hitPart == 15 || hitPart == 16 || hitPart == 19 || hitPart == 20) { hitPart = 10; locFrom = "not known, taken for the chest"; }
 		static int said = 0; if (said++ < 200) Log("observe[%u]: hit in the %s (%s)", s.id, PartName(hitPart), locFrom);
 	}
 	const float chestSpeed = len(rv[10]);
@@ -1332,7 +1350,7 @@ static bool Step(Session& s) {
 			s.balanceT += dt;
 			if (s.balanceT >= s.balanceFor || g_api->nm_agent_has_fallen(s.agent)) {
 				s.relaxed = true;
-				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength); }
+				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f, lifted %.1f m/s in all)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength, s.couple.helped); }
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
 				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
 				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;

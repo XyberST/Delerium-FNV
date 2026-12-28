@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.49**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.50**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -24,7 +24,7 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
   - build the engine on the host with `cargo build -p delirium-sdk --release`;
   - build the test library: `g++ -O2 -w -std=c++17 -shared -fPIC -Isrc src/couple.cpp tools/couple_capi.cpp -o couple.so`;
   - run `python3 tools/couple_test.py <libdelirium_physics.so> couple.so`.
-- Other offline tests are in `tools/`: pick_test, statics_test, ground_test, bones_test, drama_test, statics_check, world_test (collision world in slices, needs the host engine), weapon_test.
+- Other offline tests are in `tools/`: pick_test, findworld_test, statics_test, ground_test, bones_test, drama_test, statics_check, world_test (collision world in slices, needs the host engine), weapon_test.
 
 ## Game facts (FalloutNV.exe 1.4.0.525)
 - Havok unit = game units / 7. kUnit = 0.0142875 m per game unit.
@@ -64,7 +64,14 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.49 (not confirmed in game yet). The v0.48 log: aim works (35 of 43 wounds), but 20 of 36 still lost their balance after 0.1-0.8 s with the lift at its maximum. Cause found and reproduced offline (`stagger_test.py` group m): many actors die crouched (pelvis 0.47-0.76 m up, 0.92 standing), and only the game's body was lifted, while Delirium's stayed down and dragged it back. The stand-in had only ever started from standing; ALWAYS test crouched starts too. Changes: `HoldUp` acts on both bodies and slows anything over 1 m/s (default 0.6); `BalanceSeconds` 2.5 -> 1.6, because bodies now last their whole time; let go of over 0.5 s; "stood for" logs the pelvis height at the start and the end.
+- v0.50 (not confirmed in game yet). New offline test: `tools/end_test.py ENGINE COUPLE.so SEED collapse|headless|gut|creature`.
+  - Missing floor: from about kill 13 of each log the collision world had 0 triangles. Very likely (not proven) the user had gone indoors: the actor's Havok world was only looked up through the pelvis, which has no body, so the outdoor world (0x11CA0D8) was used unchecked. `BodyWorld` now asks every bone, `UseWorld` selects that world before each step, and an empty world or one whose floor only a ray finds is refused and replaced by sampled ground. Log: "ray: bhkWorld X, hkpWorld Y", "no floor in the game's collision".
+  - `shotRelax` is really sent now (a comment had swallowed it), `BalanceFallSeconds` 0.6. Offline, without it a body takes 5.8 s to go down once its strength is gone (median), with it 0.9 s.
+  - Headless: up for 0.8 s, then limp over 0.3 s.
+  - Gut shot (`GutPain`): `Clutch` pulls both hands to the belly, `RollToSide` turns a body on the floor onto its side, `A_CRAMP` repeats the foetal curl at changing strength. The engine's own shot reaction must be stopped first or it keeps the legs straight. The stand-in's hips are opened to 120 degrees for this test; the game's real hip limits are not known, so how far the knees come up in game is open.
+  - Creatures: all three ever driven were knocked down by HeavyKick (9 to 17 m/s, light ragdolls). They are exempt now and stagger. Holding them up through Delirium's body made no difference offline, so it was left out.
+  - `DetailedLog=0` hides the ray layers, bone names, body positions and flinches.
+- v0.49 (the user: "seems alot better"). The v0.48 log: aim works (35 of 43 wounds), but 20 of 36 still lost their balance after 0.1-0.8 s with the lift at its maximum. Cause found and reproduced offline (`stagger_test.py` group m): many actors die crouched (pelvis 0.47-0.76 m up, 0.92 standing), and only the game's body was lifted, while Delirium's stayed down and dragged it back. The stand-in had only ever started from standing; ALWAYS test crouched starts too. Changes: `HoldUp` acts on both bodies and slows anything over 1 m/s (default 0.6); `BalanceSeconds` 2.5 -> 1.6, because bodies now last their whole time; let go of over 0.5 s; "stood for" logs the pelvis height at the start and the end.
 - v0.48: half a fix. The v0.47 log disproved the jolt theory below: 29 of 34 staggers had no jolt and full strength, and 22 still "lost their balance" (most after 0.3-0.9 s). It also shows that the hit record is only written for some hits (3, all location 1), and that from kill 15 on the game ran at about 0.35 speed. Changes:
   - `HoldUp` (couple.cpp, ini [Drive] HoldUp): a staggering body is lifted when its knees give and turned back when it topples; off in the air, on its knees, and over the last 0.3 s. Why bodies are harder to hold up in the game than in the stand-in is NOT known; group k/l of stagger_test.py model it as 40% of the push and half the weight carried.
   - Between engine steps the target moves on at its last speed (it stood still before, which hurt at high frame rates and in slow motion).
@@ -81,13 +88,11 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 - v0.42 (the hitch fix is confirmed by the user's log: 7-8 ms in slices of 2 ms, StartAgent under 1 ms, one 2.6 ms):
   - Start-up hitch: nearly all of it was building the engine's collision world (`nm_world_add_mesh` + `nm_world_add_floor` index the whole mesh twice). `WorldBuild` in `observe.cpp` now reads the statics in slices during the warm-up frames and adds tiles with `nm_world_set_mesh`, nearest first, `[Performance] BuildMs` per frame. The refresh around a moving body uses it too. The log line "collision world of N triangles built in N slices" shows the cost.
   - Weapon awareness (removed from the physics and the ini in v0.44). The log line "killed with weapon" shows what was read and the power. TESObjectWEAP: damage +0xA0 (u16), type +0xF4, projectiles +0x11E (u8); form type at +4 is 0x28.
-- Known bug, left alone: in `Step`, a `//` comment swallows the `nm_msg_send` of `shotRelax` when a body runs out of strength, so `BalanceFallSeconds` does nothing there. Fixing it changes how every death falls, so test it on its own.
 - Dead ends:
   - Crippled-limb stagger on living NPCs (`[Living] Stagger=0`). The overlay stretched bodies and made weapons float. SetUnconscious doesn't put NPCs down in combat. The user scrapped it.
   - Matching Delirium's part radii to the game's. Offline it made wall separation worse (worst gap 21 cm went to 43 cm), because the game's torso capsules run sideways. Dropped.
 - Known issues: occasional resyncs (separation) in some kills.
 
 ## Next ideas (the user hasn't picked yet)
-1. Creature tuning, after the v0.41 test.
-2. The `shotRelax` bug above.
-3. Release polish: ini, readme, quieter log.
+1. Creature tuning, after the v0.50 test.
+2. Bodies that end up below the real one (see Open).

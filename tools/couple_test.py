@@ -72,7 +72,8 @@ class Run:
         dt=s.dt; s.t+=dt
         if not s.relaxed and (s.t>=s.bal or L.nm_agent_has_fallen(s.a)):
             s.relaxed=True
-            L.nm_msg_begin(s.a,b'stayUpright'); L.nm_msg_set_bool(s.a,b'start',0); L.nm_msg_send(s.a,s.w); L.nm_msg_begin(s.a,b'shotRelax'); L.nm_msg_set_float(s.a,b'relaxPeriod',f(1)); L.nm_msg_send(s.a,s.w)
+            L.nm_msg_begin(s.a,b'stayUpright'); L.nm_msg_set_bool(s.a,b'start',0); L.nm_msg_send(s.a,s.w); rp=s.p.get('relax',1)
+            if rp: L.nm_msg_begin(s.a,b'shotRelax'); L.nm_msg_set_float(s.a,b'relaxPeriod',f(rp)); L.nm_msg_send(s.a,s.w)
         if s.mode=='old': s.old(dt)
         elif s.mode=='new': s.new(dt)
         for _ in range(s.SUB): s.limits(); mujoco.mj_step(s.M,s.d)
@@ -91,7 +92,7 @@ class Run:
         rate=s.p.get('rate')      # as observe.cpp does it: the engine steps once that much time has gathered
         if (s.acc2>=1/rate-1e-9 or s.n<=2) if rate else (s.n%every==0 or s.n<=2): L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
         X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); A=fa(np.concatenate([X,QQ,av,aw],1)); B=fa(np.concatenate([x,Q,v,w],1)); wr=f()
-        cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==15; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed),int(s.n<=1),C.byref(wr)); s.mx=wr.value
+        cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==17; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed and not getattr(s,'busy',False)),int(s.n<=1),C.byref(wr)); s.mx=wr.value
         b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float),b[:,10:13].astype(float))
         if back: L.nm_agent_set_part_states(s.a,A,21)
         m=CP.cb_moved(s.cb)
@@ -100,7 +101,9 @@ class Run:
             for z in (Z,U): L.nm_agent_set_part_states(s.a,fa(z),21); L.nm_agent_step(s.a,s.void,f(1/240))
             L.nm_agent_set_part_states(s.a,A,21)
     def old(s,dt):
-        L.nm_agent_step(s.a,s.w,f(dt)); X,QQ,_,_=s.agent(); x,Q,v,w=s.st()
+        L.nm_agent_step(s.a,s.w,f(dt)); X,QQ,av,aw=s.agent(); x,Q,v,w=s.st()
+        cfg=s.p.get('cfg')
+        if cfg and (cfg[15] or cfg[16]): A=fa(np.concatenate([X,QQ,av,aw],1)); CP.cb_alone(A,f(dt),f(cfg[15]),f(cfg[16])); L.nm_agent_set_part_states(s.a,A,21)      # a gut-shot creature
         jt=X+rv(QQ,np.array(s.la)); jn=x+rv(Q,np.array(s.la)); e=jt-jn; l=np.linalg.norm(e,axis=1); soft=max(.2,.857/s.err) if s.err>.857 else 1
         lin=e*np.minimum(1,.714/np.maximum(l,1e-9))[:,None]*soft/.06; n=np.linalg.norm(lin,axis=1); lin*=np.minimum(1,8/np.maximum(n,1e-9))[:,None]
         dq=qm(QQ,qc(Q)); dq[dq[:,3]<0]*=-1; sh=np.linalg.norm(dq[:,:3],axis=1); an=2*np.arctan2(sh,dq[:,3]); W=dq[:,:3]/np.maximum(sh,1e-6)[:,None]*(an*.4*soft/.06)[:,None]; n=np.linalg.norm(W,axis=1); W*=np.minimum(1,10/np.maximum(n,1e-9))[:,None]

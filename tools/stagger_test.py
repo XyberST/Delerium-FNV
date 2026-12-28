@@ -51,7 +51,7 @@ def job(a):
     for k_,v_ in {**dict(shotMaxSteps=12),**par}.items(): L.nm_set_task_param(b'NMShot_Standing',b'*',k_.encode(),f(v_))
     an=R.uniform(0,2*np.pi); d=np.array([np.cos(an),np.sin(an),0]); part=int(R.integers(1,7) if R.random()<.5 else R.integers(7,21)); kick=R.uniform(*k['kick']); om=np.cross([0,0,1],d)*min(R.uniform(0,2.5)*turn,k.get('cap',99))
     H.CP.cb_mask(C.c_uint(k.get('mask',0x1FFFFF))); told[0]=k.get('told',10); FPS=k.get('fps',60); hold[0]=k.get('limp',0)>0
-    r=H.Run(dict(wall=0,v=d*drift,dir=d,health=k['health'],bal=BAL if k['health']>1 else 0),'new',FPS,fat=1.2,p=dict(cfg=[18*pu.value*k.get('push',1),60*pu.value*k.get('push',1),.08,.12,1.5,6,.12,.5,.02,.1,.3,1,.5,.2,k.get('hold',0)],every=k.get('every',1),rate=k.get('rate')))
+    r=H.Run(dict(wall=0,v=d*drift,dir=d,health=k['health'],bal=BAL if k['health']>1 else 0),'new',FPS,fat=1.2,p=dict(cfg=[18*pu.value*k.get('push',1),60*pu.value*k.get('push',1),.08,.12,1.5,6,.12,.5,.02,.1,.3,1,.5,.2,k.get('hold',0),0,0],every=k.get('every',1),rate=k.get('rate')))
     if k.get('crouch'): crouch(r,k['crouch'])
     x,Q,V,W=r.st(); V=V+d*kick*np.maximum(0,1-np.linalg.norm(x-x[part],axis=1)/.4)[:,None]; c=(x*r.m[:,None]).sum(0)/r.m.sum(); V=V+np.cross(om,x-c); W=W+om
     V=V-(V*r.m[:,None]).sum(0)/r.m.sum()+d*drift

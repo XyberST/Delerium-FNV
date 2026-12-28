@@ -38,6 +38,7 @@ void ObserveSetHitLocation(bool on, float minKick, float head, float torso, floa
 struct ExtraCfg {
 	// drive: how the game's own bodies are pulled toward Delirium's pose
 	float drama = 1.5f; float headlessSeconds = 0.8f, headlessChance = 0.6f, throesChance = 0.65f, throesSeconds = 2.5f; bool shotEach = true; float smallScale = 0.75f, stumbleSpeed = 1.8f;   // strength of the death reactions; a headless body stays up for a moment; struggling on the floor; every further bullet makes the engine react; creatures smaller than this are left to the game
+	bool detailLog = false;
 	bool coupling = true; bool coupleCreatures = false; float couplePush = 18.0f, couplePushAngular = 60.0f, coupleBack = 0.12f, coupleGive = 0.1f, coupleCalm = 0.2f, holdUp = 0.6f; bool aimHit = true;   // one body: the game's ragdoll is pushed, never overwritten (see couple.h); false = the old drive
 	float driveTau = 0.06f;              // time constant of the pull, seconds (bigger = softer)
 	float driveSoftAbove = 60.0f;        // mean distance (game units) above which the pull is softened
@@ -98,7 +99,7 @@ struct ExtraCfg {
 	float burnBalanceSeconds = 1.2f, burnFlailSeconds = 4.0f; int dotTicks = 3; float dotWindow = 6.0f;
 	float shockBalanceSeconds = 0.6f, shockSeconds = 2.5f;
 	float explosionSeconds = 1.6f, explosionRollChance = 0.3f, explosionWritheChance = 0.3f;
-	float gutCurlChance = 0.6f, gutCurlSeconds = 2.5f;
+	float gutCurlChance = 0.9f, gutCurlSeconds = 5.0f;
 	float fallMinHeight = 100.0f, fallCatchChance = 0.5f;
 	float flailStiffness = 12.0f, flailAmplitude = 1.3f, flailPeriod = 0.8f;
 	char burnKeywords[96] = "";           // node-name fragments (comma separated) that mark a burning actor; empty = off until DumpNodes has shown what the game attaches

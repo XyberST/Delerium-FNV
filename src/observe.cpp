@@ -212,6 +212,8 @@ struct Session {
 	struct TA { float t; int a; float v; }; std::vector<TA> tl; size_t tlNext = 0;               // scripted reactions: (time, action, value)
 	double costSum = 0, costMax = 0, beginMs = 0, startMs = 0; unsigned costN = 0;
 	unsigned hiddenMask = 0; bool headGone = false, legGone = false, balancing = false;   // rig parts whose bones are scaled away (cut off); head among them; trying to stay on its feet
+	uint32_t bhk = 0; int worldTry = 0;                                           // the bhkWorld this body is in
+	bool gutPain = false; float painFrom = -1, painTo = -1;     // a gut shot: hands on the belly from the start, curled up on the floor between these times
 	int mode = 0;                                               // 1 = the game's own bodies are driven by velocity; 0 = bones are written (old way)
 	CoupleBody couple; bool coupled = false; bool creature = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
@@ -249,12 +251,26 @@ static float Deviation(const Session& s, uint32_t* worst = nullptr, V3* worstD =
 }
 
 static unsigned g_worldFails;
-static void EnsureWorld(const Session& s) {   // the physics world of this corpse's own cell, found from the actor (recomputed per kill: cells change)
-	uint32_t co0 = 0;
-	{ uint32_t co = 0, vt = 0; if (s.bone[0] && Rd(s.bone[0] + 0x1C, &co, 4) && co && Rd(co, &vt, 4) && vt == 0x10C53DC) co0 = co; }   // the pelvis body is enough to name the Havok world
-	char how[200] = {}; uint32_t w = PickFindWorld(s.actor, co0, how, sizeof how);
-	if (w) { if (w != PickWorld() || s.id <= 3) Log("ray: bhkWorld %08X (%s)", w, how); PickSetWorld(w); }
-	else if (g_worldFails++ < 4) Log("ray: physics world not found (%s); world-slot hook calls %ld, last foreign vtable %08X", how, (long)g_worldCalls, (unsigned)g_oddVt);
+static uint32_t BodyWorld(const Session& s) {   // the hkpWorld this actor's own ragdoll is in, from the first bone that has a body (the pelvis bone has none), or 0
+	for (int i = 0; i < 21; i++) {
+		uint32_t co = 0, vt = 0, body = 0, hkb = 0, hkw = 0;
+		if (s.bone[i] && Rd(s.bone[i] + 0x1C, &co, 4) && co && Rd(co, &vt, 4) && vt == 0x10C53DC && Rd(co + 0x10, &body, 4) && body && Rd(body + 8, &hkb, 4) && hkb && Rd(hkb + 8, &hkw, 4) && hkw > 0x10000 && !(hkw & 3)) return hkw;
+	}
+	return 0;
+}
+static uint32_t WorldHk() { uint32_t hk = 0; if (PickWorld()) Rd(PickWorld() + 8, &hk, 4); return hk; }
+// The world of this corpse's own cell. Up to v0.49 its Havok world stayed unknown (only the pelvis was asked), and the game's global pointer, the outdoor world, was taken for bodies that lay indoors: no floor at all.
+static void EnsureWorld(const Session& s) {
+	const uint32_t hkw = BodyWorld(s); char how[200] = {}; uint32_t w = PickFindWorld(s.actor, hkw, how, sizeof how);
+	static uint32_t last = 0; if (w) { if (w != last || s.id <= 3) Log("ray: bhkWorld %08X, hkpWorld %08X (%s)", w, hkw, how); last = w; PickSetWorld(w); }
+	else { if (g_worldFails++ < 12) Log("ray: physics world not found (%s); world-slot hook calls %ld, last foreign vtable %08X", how, (long)g_worldCalls, (unsigned)g_oddVt); if (hkw) PickSetWorld(0); }   // no rays rather than rays in another world
+}
+static void UseWorld(Session& s) {   // before each step: the game has used other worlds in between, and the hook follows it
+	const uint32_t hkw = BodyWorld(s); if (!hkw) return;
+	if (WorldHk() == hkw) { s.bhk = PickWorld(); return; }
+	if (s.bhk) PickSetWorld(s.bhk);
+	if (WorldHk() != hkw && s.worldTry-- <= 0) { s.worldTry = 60; EnsureWorld(s); }      // the search reads a lot of memory: once a second at most
+	s.bhk = WorldHk() == hkw ? PickWorld() : 0;
 }
 
 // One-off calibration: which ray layers see the floor, which also see the actor itself, and are the ray end points game units or Havok metres?
@@ -270,7 +286,7 @@ static int RunLayers(const Session& s, const char* tag, LayerRes* res) {
 		if (!ok1 || !ok2) { Log("ray: layer %02X call not possible", layer); continue; }
 		res[layer].ok = true; res[layer].floorHit = h1 && f1 < 1.0f; res[layer].bodyHit = h2 && f2 < 1.0f; res[layer].z = r[2] + 60 - 120 * f1; res[layer].nz = n1[2];
 		if (res[layer].floorHit) floorHits++;
-		Log("ray: [%s] layer %02X  floor %s (z %.1f, normal z %.2f)  body-height %s (fraction %.2f)", tag, layer, h1 ? "HIT " : "miss", res[layer].z, n1[2], h2 ? "HIT " : "miss", f2);
+		if (g_x.detailLog) Log("ray: [%s] layer %02X  floor %s (z %.1f, normal z %.2f)  body-height %s (fraction %.2f)", tag, layer, h1 ? "HIT " : "miss", res[layer].z, n1[2], h2 ? "HIT " : "miss", f2);
 	}
 	return floorHits;
 }
@@ -330,14 +346,15 @@ static void AddFloor(NmWorld* w, float x, float y, float z, float half) {
 static double g_buildLeft = 0, g_buildSpent = 0;                 // this frame's share left; what it took
 struct WorldBuild {
 	StaticsJob job; std::vector<StaticTile> tile; size_t next = 0; NmWorld* w = nullptr; bool live = false, ready = false, done = false, ok = false;   // live: a session runs in w, which is no longer ours to destroy
-	double ms = 0, worst = 0; int frames = 0; unsigned id = 0; float down = 8;
+	double ms = 0, worst = 0; int frames = 0; unsigned id = 0; float down = 8; float rayFloor = -1;   // rayFloor: how far below the pelvis a ray of the game's own finds something, -1 = nothing or not asked
 };
 static void BuildFree(WorldBuild* b) { if (!b) return; if (b->w && !b->live) g_api->nm_world_destroy(b->w); delete b; }
 static int g_buildSaid = 0;
-static WorldBuild* BuildBegin(const Session& s, const float c[3], float fallSpeed) {   // null when it is off or the game's world cannot be read
+static WorldBuild* BuildBegin(Session& s, const float c[3], float fallSpeed) {   // null when it is off or the game's world cannot be read
 	if (!g_x.realCollision || !g_worldCollision || (g_realUpsideDown >= 4 && !g_realTrusted)) return nullptr;
-	uint32_t hk = 0; if (!PickWorld() || !Rd(PickWorld() + 8, &hk, 4)) return nullptr;
+	uint32_t hk = BodyWorld(s); if (!hk) hk = WorldHk(); if (!hk) return nullptr;
 	WorldBuild* b = new WorldBuild(); b->id = s.id; b->down = std::max(8.0f, std::min(fallSpeed, 20.0f));
+	if (g_groundReady && !s.groundFailed && PickWorld()) { float z = 0; if (GroundRayCb(&s, c[0], c[1], c[2] + 0.1f, c[2] - b->down, z) == 1) b->rayFloor = c[2] - z; }
 	StaticsJob& j = b->job; j.root = s.rootW; j.unitToMetres = kUnit; for (int k = 0; k < 3; k++) j.centre[k] = c[k]; j.radius = g_x.realRadius; j.up = 3.0f; j.down = b->down; j.maxTris = (size_t)std::max(100, g_x.realMaxTris);
 	if (!StaticsBegin(j, hk)) { if (g_buildSaid++ < 20) Log("observe[%u]: real collision: the Havok world %08X is not as expected (%s), using the sampled ground", s.id, hk, j.st.unknown.c_str()); delete b; return nullptr; }
 	return b;
@@ -349,9 +366,9 @@ static void BuildSlice(WorldBuild& b, double ms, bool untilReady) {
 	if (!b.w) {                                                                                // read completely: is there a floor?
 		float facing = 0; const float below = StaticsBelow(j.out, j.centre, facing);
 		const bool floor = below >= 0 && facing > 0; if (floor) g_realTrusted = true; else if (below >= 0 && below < 1.5f && ++g_realUpsideDown == 4 && !g_realTrusted) Log("real collision: floors are the wrong way up, switched off for this run (please send this log)");
-		b.ok = floor || (below < 0 && g_realTrusted);                                          // nothing below is believed only once the reader has proved itself
+		b.ok = floor || (below < 0 && g_realTrusted && j.out.count() > 0 && b.rayFloor < 0);     // nothing below is believed only once the reader has proved itself, found something, and the game's own ray finds nothing either
 		if (b.ok) { b.w = g_api->nm_world_create(); b.ok = b.w != nullptr; }
-		const StaticStats& st = j.st; if (g_buildSaid++ < 20) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain, %d meshes out of reach, %d turned over; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s%s%s", b.id, b.ok ? "used" : "not used", (unsigned)j.out.count(),
+		const StaticStats& st = j.st; if (g_buildSaid++ < 20 || (!b.ok && g_buildSaid < 80)) Log("observe[%u]: real collision: %s, %u triangles from %d of %d bodies (%d meshes, %d hulls, %d boxes, %d terrain, %d meshes out of reach, %d turned over; %d unreadable, %d over the limit), floor %.2f m below the pelvis%s%s%s", b.id, b.ok ? "used" : "not used", (unsigned)j.out.count(),
 			st.near_, st.bodies, st.meshes, st.hulls, st.boxes, st.terrain, st.far_, st.flipped, st.bad, st.capped, below, below >= 0 && facing < 0 ? " (seen from below)" : "", st.unknown.empty() ? "" : "; unknown shapes", st.unknown.c_str());
 		if (!b.ok) { b.ready = b.done = true; return; }
 		AddFloor(b.w, j.centre[0], j.centre[1], j.centre[2] - b.down - 1.2f, g_x.floorHalfMesh);
@@ -371,7 +388,7 @@ static void BuildWork(WorldBuild& b, bool force = false) {       // force: as fa
 	const bool all = g_x.buildMs <= 0; if (!force && !all && g_buildLeft <= 0) return;
 	const double t0 = NowMs(); BuildSlice(b, force || all ? -1.0 : g_buildLeft, force);
 	const double c = NowMs() - t0; g_buildLeft -= c; g_buildSpent += c; b.ms += c; b.worst = std::max(b.worst, c); b.frames++;
-	if (b.done && b.ok) { static int said = 0; if (said++ < 30) Log("observe[%u]: collision world of %u triangles built in %d slices, %.1f ms in all, the longest %.1f ms", b.id, (unsigned)b.job.out.count(), b.frames, b.ms, b.worst); }
+	if (b.done && b.ok) { static int said = 0; if (said++ < 100) Log("observe[%u]: collision world of %u triangles built in %d slices, %.1f ms in all, the longest %.1f ms", b.id, (unsigned)b.job.out.count(), b.frames, b.ms, b.worst); }
 }
 
 static unsigned HiddenMask(const Session& s) {                    // bit i set = rig part i's bone is scaled to (almost) nothing, i.e. cut off
@@ -463,7 +480,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 			for (auto& k : g_shockKw) if (nm.find(k) != std::string::npos) s->nodeShock = true;
 			if (g_x.dumpNodes && s->verbose && kv.first.compare(0, 5, "Bip01") != 0 && shown < 80) { dump += kv.first; dump += " | "; shown++; }
 		}
-		for (size_t i = 0; i < dump.size(); i += 200) Log("observe[%u]: other nodes: %s", s->id, dump.substr(i, 200).c_str());
+		if (g_x.detailLog) for (size_t i = 0; i < dump.size(); i += 200) Log("observe[%u]: other nodes: %s", s->id, dump.substr(i, 200).c_str());
 	}
 	s->dotCount = DamageTicks(actor, (DWORD)(g_x.dotWindow * 1000.0f));
 	uint32_t cvt = 0; Rd(actor, &cvt, 4); const bool isCreature = cvt == 0x10870AC; s->creature = isCreature;
@@ -631,8 +648,8 @@ static void CoupleInit(Session& s) {                             // where the jo
 		auto local = [&](int k) { const float* t = tr + k * 7; return rot(conj(norm(Q{ t[3], t[4], t[5], t[6] })), V3{ piv[0] - t[0], piv[1] - t[1], piv[2] - t[2] }); };
 		s.couple.parent[i] = par >= 0 && par < 21 ? par : -1; s.couple.toJoint[i] = local(i); s.couple.toParentJoint[i] = par >= 0 && par < 21 ? local(par) : V3{ 0, 0, 0 };
 	}
-	uint32_t hk = 0; float g[3]; static int said = 0;             // hkpWorld +0x10: gravity
-	if (PickWorld() && Rd(PickWorld() + 8, &hk, 4) && Rd(hk + 0x10, g, 12)) {
+	uint32_t hk = BodyWorld(s); if (!hk) hk = WorldHk(); float g[3]; static int said = 0;             // hkpWorld +0x10: gravity
+	if (hk && Rd(hk + 0x10, g, 12)) {
 		const float gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) * 7.0f * kUnit; if (said++ < 1) Log("couple: the game's gravity is (%.2f %.2f %.2f), %.2f m/s2", g[0], g[1], g[2], gl);
 		if (gl > 1.0f && gl < 40.0f) { s.gravity = mulMTV(s.rootW.R, V3{ g[0], g[1], g[2] }) * (7.0f * kUnit / (s.rootW.S != 0 ? s.rootW.S : 1.0f)); s.coupled = true; return; }
 	}
@@ -656,6 +673,15 @@ static void Relocate(Session& s, float* st) {
 	}
 	g_api->nm_agent_set_part_states(s.agent, st, 21);
 }
+static float ClutchNow(const Session& s) { return s.gutPain && s.rt > 0.15f && (s.painTo < 0 || s.rt < s.painTo) ? 1.0f : 0.0f; }
+static float SideNow(const Session& s) { return s.gutPain && s.painFrom >= 0 && s.rt > s.painFrom && s.rt < s.painTo ? 1.0f : 0.0f; }
+static void PainOldDrive(Session& s, float stepped) {            // the same for a body on the old drive (creatures): the simulation does it, the game's bodies follow
+	const float cl = ClutchNow(s), sd = SideNow(s); if (stepped <= 0 || (cl <= 0 && sd <= 0)) return;
+	CouplePart sim[21]; for (int i = 0; i < 21; i++) { const float* t = s.tr + i * 7; float v[3] = { 0, 0, 0 }, w[3] = { 0, 0, 0 }; g_api->nm_agent_get_part_velocity(s.agent, i, v, w); sim[i] = { { t[0], t[1], t[2] }, { v[0], v[1], v[2] }, { w[0], w[1], w[2] }, norm(Q{ t[3], t[4], t[5], t[6] }) }; }
+	PainAlone(sim, stepped, cl, sd); float st[21 * 13]; bool ok = true;
+	for (int i = 0; i < 21; i++) { const CouplePart& a = sim[i]; const float v[13] = { a.p.x, a.p.y, a.p.z, a.q.x, a.q.y, a.q.z, a.q.w, a.v.x, a.v.y, a.v.z, a.w.x, a.w.y, a.w.z }; memcpy(st + i * 13, v, sizeof v); for (float f : v) ok = ok && std::isfinite(f); }
+	if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
+}
 static void CoupleBodies(Session& s, float dt, float stepped) {
 	V3 p[21]; Q q[21]; if (!CapturePose(s, p, q)) return;
 	const float S = s.rootW.S != 0 ? s.rootW.S : 1.0f, toM = 7.0f * kUnit / S;                          // Havok units -> metres in the root frame
@@ -677,6 +703,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.5 s, and when it is meant to sink to its knees
 		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.5f));
 	}
+	c.clutch = ClutchNow(s); c.side = SideNow(s);
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
@@ -711,11 +738,12 @@ static const char* PartName(int part) {
 	return part >= 0 && part < 21 ? n[part] : "?";
 }
 // ---- scripted reactions on top of the engine's shot behaviour: flailing, curling, bracing (all parameters from the ini)
-enum { A_WINDMILL_ON = 1, A_WRITHE_FULL, A_WRITHE_UPPER, A_PEDAL_ON, A_CURL_ON, A_ROLLUP_ON, A_EXPLOSION, A_HIGHFALL_ON, A_CATCHFALL_ON, A_STOP_ALL, A_AGONY_NEXT, A_SCRIPT, A_HOLDGUT, A_FETAL, A_LEAN, A_TRIP_ROLL, A_KNEES, A_CRAWL };
+enum { A_WINDMILL_ON = 1, A_WRITHE_FULL, A_WRITHE_UPPER, A_PEDAL_ON, A_CURL_ON, A_ROLLUP_ON, A_EXPLOSION, A_HIGHFALL_ON, A_CATCHFALL_ON, A_STOP_ALL, A_AGONY_NEXT, A_SCRIPT, A_HOLDGUT, A_FETAL, A_LEAN, A_TRIP_ROLL, A_KNEES, A_CRAWL, A_CRAMP };
 static float Rnd01() { static unsigned seed = GetTickCount() * 2654435761u; seed = seed * 1664525u + 1013904223u; return (float)(seed >> 8) / 16777216.0f; }
 struct MsgB {                                                                                  // one engine message: begin, parameters, send
 	Session& s; MsgB(Session& s_, const char* n) : s(s_) { g_api->nm_msg_begin(s.agent, n); }
 	MsgB& f(const char* k, float v) { g_api->nm_msg_set_float(s.agent, k, v); return *this; }
+	MsgB& i(const char* k, int v) { g_api->nm_msg_set_int(s.agent, k, v); return *this; }
 	MsgB& b(const char* k, bool v) { g_api->nm_msg_set_bool(s.agent, k, v ? 1 : 0); return *this; }
 	MsgB& t(const char* k, const char* v) { g_api->nm_msg_set_string(s.agent, k, v); return *this; }
 	void send() { g_api->nm_msg_send(s.agent, s.world); }
@@ -806,6 +834,7 @@ static void DoAct(Session& s, int a, float v) {
 	case A_PEDAL_ON: { bool pl = true, pr = true; if (g_x.woundAgony && s.knock) { if (s.woundPart >= 1 && s.woundPart <= 3) pl = false; else if (s.woundPart >= 4 && s.woundPart <= 6) pr = false; }   // the hurt leg stays limp
 		MsgB(s, "pedalLegs").b("start", true).b("backPedal", false).f("legStiffness", K).b("pedalLeftLeg", pl).b("pedalRightLeg", pr).f("radius", 0.25f).f("angularSpeed", 6.0f).f("pedalOffset", 0.0f).f("speedAsymmetry", 0.3f).b("adaptivePedal4Dragging", false).send(); } break;
 	case A_CURL_ON: MsgB(s, "bodyFoetal").b("start", true).t("mask", "fb").f("stiffness", K * 0.9f).f("asymmetry", 0.3f).f("dampingFactor", 1.0f).f("backTwist", 0.3f).send(); break;
+	case A_CRAMP: MsgB(s, "bodyFoetal").b("start", true).t("mask", "fb").f("stiffness", v).f("asymmetry", 0.5f).f("dampingFactor", 1.0f).f("backTwist", 3.0f * Rnd01() - 1.5f).i("randomSeed", 1 + (int)(Rnd01() * 9998.0f)).send(); break;
 	case A_ROLLUP_ON: MsgB(s, "bodyRollUp").b("start", true).t("mask", "fb").f("stiffness", K * 0.9f).f("legPush", 0.6f).f("armReachAmount", 0.5f).f("useArmToSlowDown", 0.5f).f("asymmetricalLegs", 0.3f).send(); break;
 	case A_EXPLOSION: {                                                                         // like the engine's own explosion reaction: curl and pedal, or writhe, or windmill and pedal
 		MsgB(s, "stopAllBehaviours").send(); const float r = Rnd01();
@@ -858,6 +887,14 @@ static float GrabWall(Session& s) {
 	Log("observe[%u]: reaching for a wall %.2f m away, holding on for %.1f s", s.id, g_x.grabReach * best, hold); return hold;
 }
 // Dying on the floor: a struggle that fits the wound, then it lies still.
+// Shot in the gut: on the floor it lies curled up on its side with both hands on its belly, cramping harder and weaker in turns, a little weaker each time, then goes limp (tools/end_test.py, group gut).
+static void GutPain(Session& s) {
+	const float T = g_x.gutCurlSeconds * (0.8f + 0.4f * Rnd01()); s.painFrom = s.rt + 0.35f; s.painTo = s.rt + std::max(1.0f, T);
+	s.tl.push_back({ s.painFrom, A_STOP_ALL, 0 }); bool hard = true;                                  // the engine's own reaction to the shot has to end first, it holds the legs straight
+	for (float t = s.painFrom + 0.02f; t < s.painTo - 0.3f; t += 0.35f + 0.45f * Rnd01(), hard = !hard) s.tl.push_back({ t, A_CRAMP, (hard ? 13.0f : 6.0f) * (1.0f - 0.5f * (t - s.rt) / (s.painTo - s.rt)) });
+	s.tl.push_back({ s.painTo, A_STOP_ALL, 0 });
+	Log("observe[%u]: gut shot: curled up in pain for %.1f s", s.id, s.painTo - s.rt);
+}
 static void Throes(Session& s, float in) {
 	const int w = s.woundPart; const float t = s.rt + in, ln = std::max(0.6f, g_x.throesSeconds * DramaTime(g_x.drama) * (0.6f + 0.8f * Rnd01())), r = Rnd01(); const char* what;
 	if (g_x.crawlChance > 0 && !(w >= 1 && w <= 6) && !(s.hiddenMask & (LegMask() | 0x1EE000u)) && Rnd01() < g_x.crawlChance) { s.tl.push_back({ t, A_CRAWL, 0 }); what = "crawling"; }
@@ -891,6 +928,8 @@ static float Calm(V3* v, V3* w, const V3* p, float most) {
 	const V3 cut = t * (1.0f - most / l); for (int i = 0; i < 21; i++) { v[i] = v[i] - cross(cut, p[i] - c); w[i] = w[i] - cut; }
 	return l;
 }
+// Off its feet by the kick alone. Creatures' ragdolls are light: every one in the logs took 9 to 17 m/s and was knocked down by the limit meant for people, so none ever staggered.
+static bool HeavyKicked(const Session& s) { return !s.creature && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick; }
 static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, float dt) {
 	const double T0 = NowMs();
 	uint32_t ls = 0xFFFF; Rd(s.actor + 0x108, &ls, 4);                    // Actor::lifeState: 1 dying, 2 dead
@@ -923,7 +962,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + rv[i] * pm[i]; }
 		c = c * (1.0f / M); mv = mv * (1.0f / M);
 		for (int i = 0; i < 21; i++) { const V3 r = p[i] - c; L = L + cross(r, rv[i] - mv) * pm[i]; I += pm[i] * dot(r, r); }
-		const V3 w = L * (1.5f / std::max(0.1f, I)); const float wl = len(w), wm = g_x.maxSpin * (blast ? 2.0f : 1.0f), ml = len(mv), mm = blast ? 1e9f : g_x.bulletMaxSpeed * (g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick ? 1.5f : 1.0f);
+		const V3 w = L * (1.5f / std::max(0.1f, I)); const float wl = len(w), wm = g_x.maxSpin * (blast ? 2.0f : 1.0f), ml = len(mv), mm = blast ? 1e9f : g_x.bulletMaxSpeed * (HeavyKicked(s) ? 1.5f : 1.0f);
 		const V3 cut = wm > 0 && wl > wm ? w * (1.0f - wm / wl) : V3{ 0, 0, 0 }, off = mm > 0 && ml > mm ? mv * (1.0f - mm / ml) : V3{ 0, 0, 0 };
 		for (int i = 0; i < 21; i++) { rv[i] = rv[i] - cross(cut, p[i] - c) - off; wv[i] = wv[i] - cut; }
 		vMean = vMean - off; { V3 m{ 0, 0, 0 }; for (int i = 0; i < 21; i++) m = m + rv[i] * (1.0f / 21.0f); vMean = m; }
@@ -988,7 +1027,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
 	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
 	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12);
-	const bool heavy = !headless && !s.knock && !isPlayer && gun && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick;   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger
+	const bool heavy = !headless && !s.knock && !isPlayer && gun && HeavyKicked(s);   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger
 	if (power < 0 && gun && !s.knock && !isPlayer && !blast) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with an unknown weapon, kick %.1f m/s%s", s.id, s.rawKick, heavy ? ", heavy" : ""); }
 	if (power >= 0) { static int said = 0; if (said++ < 200) Log("observe[%u]: killed with weapon %08X (%s): type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wr.from, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
 	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
@@ -1000,7 +1039,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	V3 slow{ 0, 0, 0 };                                                                        // a body that tries to keep its feet is not slid along faster than it can step
 	if (willBalance && !trip && g_x.stumbleSpeed > 0) { const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m); if (l > g_x.stumbleSpeed) slow = m * (g_x.stumbleSpeed / l - 1.0f); }
 	else if (!blast && !s.knock && g_x.bulletMaxSpeed > 0) {                                     // the limit holds for what it starts with in the end: the speed it ran at and the impulse scale come on top of what was limited above
-		const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m), most = std::max(s.runSpeed, g_x.bulletMaxSpeed * (g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick ? 1.5f : 1.0f));
+		const V3 m{ vMean.x * bf * imp, vMean.y * bf * imp, 0 }; const float l = len(m), most = std::max(s.runSpeed, g_x.bulletMaxSpeed * (HeavyKicked(s) ? 1.5f : 1.0f));
 		if (l > most) { slow = m * (most / l - 1.0f); if (s.verbose) Log("observe[%u]: start speed held to %.1f m/s (was %.1f)", s.id, most, l); }
 	}
 
@@ -1020,6 +1059,11 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (s.build) { BuildWork(*s.build, true); if (s.build->ok) { s.world = s.build->w; s.build->live = true; s.gcx = s.build->job.centre[0]; s.gcy = s.build->job.centre[1]; } if (s.build->done) { BuildFree(s.build); s.build = nullptr; } }
 	if (s.world) { meshed = s.meshed = s.real = true; s.gFrom = p[0].z; s.gLast = s.rt; delete s.ground; s.ground = nullptr; }
 	else s.world = g_api->nm_world_create();
+	if (!meshed && !s.ground && g_x.realCollision && g_worldCollision && g_groundReady && s.floorDrop <= 0.0f && !s.groundFailed && PickWorld()) {   // no collision from the game after all: the ground is sampled with rays, now
+		s.ground = new GroundGrid(); GroundInit(*s.ground, 0, 0, g_groundCell, g_groundHalf);
+		for (int k = 0; k < 40 && !s.ground->done() && !s.groundFailed; k++) GroundWork(*s.ground, 100, GroundRayCb, &s);
+		static int said = 0; if (said++ < 30) Log("observe[%u]: no floor in the game's collision, sampled %d of %d ground cells instead%s", s.id, s.ground->count(kCellGround), s.ground->total(), s.groundFailed ? " (rays failed: flat floor)" : "");
+	}
 	if (s.ground) {
 		const int total = s.ground->total(), cells = s.ground->count(kCellGround), open = s.ground->count(kCellOpen);
 		std::vector<float> pos; std::vector<uint32_t> tri; GroundResult gr;
@@ -1118,8 +1162,8 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			Log("observe[%u]: reaction: drops to the knees", s.id);
 		} else if (gut) {                                                                        // hit low in the body: it folds over and curls up as it goes down
 			TimeVars tv; tv.balance = s.balanceFor; tv.gut = g_x.gutCurlSeconds;
-			if (!ApplyScript(s, "Gut", 0.0f, tv)) { s.tl.push_back({ s.balanceFor + 0.3f, A_CURL_ON, 0 }); s.tl.push_back({ s.balanceFor + g_x.gutCurlSeconds, A_STOP_ALL, 0 }); }
-			if (s.verbose) Log("observe[%u]: reaction: gut shot, will curl up", s.id);
+			if (!ApplyScript(s, "Gut", 0.0f, tv)) { s.gutPain = true; s.balanceFor = std::min(s.balanceFor, 1.5f); }
+			Log("observe[%u]: reaction: shot in the gut, holds its belly and folds up", s.id);
 		}
 		if (s.verbose) Log("observe[%u]: balancing for about %.1f s (chest speed %.1f m/s)", s.id, s.balanceFor, chestSpeed);
 	} else if (heavy) {
@@ -1317,6 +1361,7 @@ static bool Step(Session& s) {
 		for (; s.wakeSeen < w; s.wakeSeen++) { uint32_t co = (uint32_t)g_wake[s.wakeSeen & 31]; for (uint32_t k : s.cos) if (k == co) { Log("observe[%u]: the game switched body %08X to a simulated motion type (grab or impulse), handing the corpse back", s.id, co); return false; } }
 	}
 	if (!NodesStillValid(s)) { if (s.verbose) Log("observe[%u]: a bone of this actor was replaced or freed (dismemberment or unload), session over", s.id); return false; }
+	UseWorld(s);
 	if (s.phase == 4) {                                                                      // discovery: raw velocity area of a simulated game body
 		s.frame++;
 		if (s.frame == 2 || s.frame == 6 || s.frame == 12 || s.frame == 24) {
@@ -1352,8 +1397,10 @@ static bool Step(Session& s) {
 				s.relaxed = true;
 				{ static int said = 0; if (said++ < 300) Log("observe[%u]: stood for %.1f of %.1f s (%s; jolted %d times, strength now %.2f, lifted %.1f m/s in all; the pelvis was %.2f m up at the start and is %.2f m up now)", s.id, s.balanceT, s.balanceFor, s.balanceT >= s.balanceFor ? "time was up" : "lost its balance", s.couple.knocks, s.couple.strength, s.couple.helped, s.pelvis0, s.tr[2]); }
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
-				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? 0.12f : g_balanceFall);   // no head: the strength goes at once g_api->nm_msg_send(s.agent, s.world);
-				const float held = s.kind == 0 && !s.headGone ? GrabWall(s) : 0.0f;
+				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", s.headGone ? std::min(0.3f, g_balanceFall) : g_balanceFall);   // no head: the strength goes sooner
+				g_api->nm_msg_send(s.agent, s.world);
+				const float held = s.kind == 0 && !s.headGone && !s.gutPain ? GrabWall(s) : 0.0f;
+				if (s.gutPain) GutPain(s);
 				if (s.throes && s.kind == 0 && !s.headGone) Throes(s, held + 0.9f + 0.4f * Rnd01());
 				if (s.verbose) Log("observe[%u]: out of strength after %.1f s, going down", s.id, s.balanceT);
 			}
@@ -1383,14 +1430,14 @@ static bool Step(Session& s) {
 		if (s.mode == 1) {
 			if ((s.frame & 3) == 0) { const unsigned m = HiddenMask(s) | LimbPartMask(ActorDismemberFlags(s.actor)); if (m & ~s.hiddenMask) { s.hiddenMask |= m; PruneCutOff(s); Log("observe[%u]: part(s) %06X cut off, no longer driven: the game's bodies for them are left alone", s.id, m); } }
 			if (s.balancing && !s.headGone && (s.frame & 3) == 0 && (s.hiddenMask & HeadMask())) {
-				if (!s.relaxed && g_x.headlessSeconds > 0 && Rnd01() < g_x.headlessChance) { s.headGone = true; s.throes = false; s.balanceFor = std::min(s.balanceFor, s.balanceT + g_x.headlessSeconds * (0.7f + 0.6f * Rnd01())); s.tl.clear(); s.tlNext = 0; Log("observe[%u]: head cut off, stays up for another %.1f s", s.id, s.balanceFor - s.balanceT); } else {   // the head was just shot off: no more balancing
-				s.headGone = true; s.balancing = false; s.relaxed = true; s.tl.clear(); s.tlNext = 0;
+				if (!s.relaxed && g_x.headlessSeconds > 0 && Rnd01() < g_x.headlessChance) { s.headGone = true; s.throes = false; s.gutPain = false; s.balanceFor = std::min(s.balanceFor, s.balanceT + g_x.headlessSeconds * (0.7f + 0.6f * Rnd01())); s.tl.clear(); s.tlNext = 0; Log("observe[%u]: head cut off, stays up for another %.1f s", s.id, s.balanceFor - s.balanceT); } else {   // the head was just shot off: no more balancing
+				s.headGone = true; s.gutPain = false; s.balancing = false; s.relaxed = true; s.tl.clear(); s.tlNext = 0;
 				const float at[3] = { s.tr[70], s.tr[71], s.tr[72] }, dir[3] = { 0, 0, 0 }; g_api->nm_agent_task_shot(s.agent, s.world, nullptr, 10, at, dir, g_shotHealth);
 				Log("observe[%u]: head cut off, collapsing", s.id);
 			}
 			}
 			if (s.balancing && !s.relaxed && !s.legGone && (s.frame & 3) == 0 && (s.hiddenMask & LegMask())) {      // a leg was just cut off: nothing left to stand on
-				s.legGone = true; s.balancing = false; s.relaxed = true; s.tl.clear(); s.tlNext = 0;
+				s.legGone = true; s.gutPain = false; s.balancing = false; s.relaxed = true; s.tl.clear(); s.tlNext = 0;
 				g_api->nm_msg_begin(s.agent, "stayUpright"); g_api->nm_msg_set_bool(s.agent, "start", 0); g_api->nm_msg_send(s.agent, s.world);
 				g_api->nm_msg_begin(s.agent, "shotRelax"); g_api->nm_msg_set_float(s.agent, "relaxPeriod", 0.2f); g_api->nm_msg_send(s.agent, s.world);
 				Log("observe[%u]: a leg was cut off, going down at once", s.id);
@@ -1413,7 +1460,7 @@ static bool Step(Session& s) {
 					}
 				}
 			}
-			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else DriveBodies(s, s.tr);
+			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else { PainOldDrive(s, stepNow ? sdt : 0.0f); DriveBodies(s, s.tr); }
 			if (s.coupled && s.frame > 10 && s.kind != 3) {                                               // a runaway: the body shoots off (seen once: the player's corpse rising 50 m). Stop it dead and give it back to the game
 				float c3[3], v3[3]; const bool got = g_api->nm_agent_get_com(s.agent, c3, v3) >= 0; const float up = got ? v3[2] : 0, sp = got ? std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2]) : 0;
 				if (s.realFast > 40.0f || up > 8.0f || sp > 30.0f) {
@@ -1447,7 +1494,7 @@ static bool Step(Session& s) {
 		if (s.simTime >= g_x.restMinSeconds && (fastest < g_restSpeed || (s.coupled && s.realFast < 0.4f)) && down && s.tlNext >= s.tl.size()) s.calmT += sdt; else s.calmT = 0;
 		s.errSum += s.driveErr; s.errN++; s.errTop = std::max(s.errTop, s.driveErr);   // calm, fallen, and no flailing still scripted
 		s.lastFastest = fastest; }
-		if (s.verbose && (s.frame == 1 || s.frame % 60 == 0))
+		if (g_x.detailLog && s.verbose && (s.frame == 1 || s.frame % 60 == 0))
 		{ Log("observe[%u] f%03u dt=%.1fms (wall %.1f) pelvis z=%.2f head z=%.2f fastest part %.2f m/s | wrote %u bones + %u below | game moved them %.2f units", s.id, s.frame, dt * 1000, wallMs, s.tr[2], s.tr[12 * 7 + 2], fastest, s.nWritten, s.nPropagated, s.mode == 1 ? s.driveErr : dev);
 		  if (s.mode == 1) Log("observe[%u]   body drive: mean distance to the target %.1f units", s.id, s.driveErr);
 		  if (dev > 1.0f && s.mode == 0) { std::string nm; NodeName(worstN, nm); Log("observe[%u]   worst bone '%s' off by (%.1f %.1f %.1f)", s.id, nm.c_str(), worstD.x, worstD.y, worstD.z); } }
@@ -1627,7 +1674,7 @@ static bool StartRagdollStagger(uint32_t actor, int limb, V3 dirW) {
 	uint32_t vt = 0; if (!Rd(actor, &vt, 4) || vt != 0x1086A6C) return false;
 	if (!Unconscious(actor, true)) { static int said = 0; if (said++ < 3) Log("living: could not put actor %08X down (no console interface?)", actor); return false; }
 	const DWORD now = GetTickCount(); g_crip[actor] = { limb, dirW, now, now + (DWORD)((g_x.staggerSeconds + g_x.staggerDown) * 1000.0f), false };
-	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (said++ < 20) Log("living: actor %08X's %s crippled: ragdoll stagger", actor, names[limb]);
+	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (g_x.detailLog && said++ < 20) Log("living: actor %08X's %s crippled: ragdoll stagger", actor, names[limb]);
 	return true;
 }
 static bool CripFor(uint32_t actor, int& part, V3& dirW) { auto it = g_crip.find(actor); if (it == g_crip.end()) return false; const int L[4] = { 15, 19, 2, 5 }; part = L[it->second.limb]; dirW = it->second.dirW; return true; }
@@ -1681,7 +1728,7 @@ static bool StartStagger(uint32_t actor, int limb, V3 pushW) {
 	{ DramaParam dp[16]; const int n = DramaParams(g_x.drama, dp); for (int k = 0; k < n; k++) g_api->nm_set_task_param("NMShot_Standing", "*", dp[k].name, dp[k].value); g_api->nm_set_task_param("NMShot_Standing", "*", "shotMaxSteps", (float)g_balanceSteps); }   // the death reactions' own values back
 	g_api->nm_msg_begin(s->agent, "injury"); g_api->nm_msg_set_int(s->agent, "part", hitPart); g_api->nm_msg_set_float(s->agent, "amount", leg >= 0 ? 0.6f : 1.0f); g_api->nm_msg_send(s->agent, s->world);
 	Stagger g; g.s = s; g.limb = limb; g.T = std::max(0.6f, g_x.staggerSeconds) * (0.85f + 0.3f * Rnd01()); QueryPerformanceCounter(&g.last); g_stag.push_back(g);
-	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (said++ < 20) Log("living: actor %08X's %s crippled: Delirium stagger for %.1f s", actor, names[limb], g.T);
+	static const char* names[4] = { "left arm", "right arm", "left leg", "right leg" }; static int said = 0; if (g_x.detailLog && said++ < 20) Log("living: actor %08X's %s crippled: Delirium stagger for %.1f s", actor, names[limb], g.T);
 	return true;
 }
 // A pose onto a living skeleton by turning its bones only: every bone keeps its length and offset from its parent (no stretching), only the topmost one is also moved,
@@ -1741,7 +1788,7 @@ static void LivingTick() {
 		const float amp = g_x.flinchDegrees * 0.01745f * (0.75f + 0.5f * Rnd01());
 		bool found = false; for (auto& f : g_flinch) if (f.actor == a) { f.t0 = now; f.axis = axis; f.amp = std::min(f.amp * 0.5f + amp, amp * 1.6f); found = true; }
 		if (!found && g_flinch.size() < 12) g_flinch.push_back({ a, now, axis, amp });
-		static int said = 0; if (said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);
+		static int said = 0; if (g_x.detailLog && said++ < 20) Log("living: actor %08X hit, flinching %.0f degrees away from the shooter", a, amp * 57.3f);
 	}
 	CripTick();
 	for (size_t i = 0; i < g_stag.size();) { if (StepStagger(g_stag[i])) { i++; continue; } Free(g_stag[i].s); delete g_stag[i].s; g_stag.erase(g_stag.begin() + i); }

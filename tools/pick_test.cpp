@@ -26,8 +26,8 @@ int main() {
 	W(cell + 0x10, listener);
 	float a[3] = { 0, 0, 10 }, b[3] = {}, n[3], f; bool hit; char how[200];
 	PickSetWorld(listener); Check(!PickCast(a, b, 1, hit, f, n) && g_calls == 0, "the crash log's object is refused before the game is called");
-	Check(PickFindWorld(actor, co, how, sizeof how) == 0, "the world search does not settle on it either");
-	W(0x11CA0D8, world); Check(PickFindWorld(actor, co, how, sizeof how) == world, "the game's own world pointer is found");
+	Check(PickFindWorld(actor, hk, how, sizeof how) == 0, "the world search does not settle on it either");
+	W(0x11CA0D8, world); Check(PickFindWorld(actor, hk, how, sizeof how) == world, "the game's own world pointer is found");
 	PickSetWorld(world); Check(PickCast(a, b, 1, hit, f, n) && hit && f == 0.5f && g_calls == 1, "a real world is still cast in");
 	W(world, 0x104D8E8); Check(!PickCast(a, b, 1, hit, f, n) && g_calls == 1, "a world freed and reused is refused");
 	printf("%d failed\n", g_failed); return g_failed != 0;

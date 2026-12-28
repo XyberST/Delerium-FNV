@@ -43,32 +43,32 @@ static uint32_t g_cacheCell, g_cacheWorld, g_cacheHkw;
 static uint32_t WalkCell(uint32_t cell, uint32_t hkw, char* how, size_t howLen, unsigned& reads, unsigned& reads2) {
 	static uint32_t l0[128], l1[64], l2[4]; size_t n0 = 0, n1 = 0;
 	if (!ReadBlock(cell, l0, 128, n0)) return 0;
+	auto right = [&](uint32_t w) { uint32_t b = 0; return LooksLikeWorld(w) && (!hkw || (Rd(w + 8, &b, 4) && b == hkw)); };      // a bhkWorld, and the one asked for: indoors and outdoors are different worlds
 	auto accept = [&](uint32_t w, const char* by, unsigned a, unsigned b2, uint32_t parent) { (void)parent; g_cacheCell = cell; g_cacheWorld = w; g_cacheHkw = hkw; snprintf(how, howLen, "%s cell %08X +0x%X +0x%X", by, cell, a, b2); return w; };
-	for (size_t i = 0; i < n0; i++) if (l0[i] != cell && LooksLikeWorld(l0[i])) return accept(l0[i], "vtable", (unsigned)(i * 4), 0, cell);
+	for (size_t i = 0; i < n0; i++) if (l0[i] != cell && right(l0[i])) return accept(l0[i], "vtable", (unsigned)(i * 4), 0, cell);
 	for (size_t i = 0; i < n0; i++) {
 		uint32_t p = l0[i]; if (p < 0x10000 || p > 0x7FFF0000 || (p & 3) || p == cell) continue;
 		if (hkw && Rd(p, l2, 12) && l2[2] == hkw && LooksLikeWorld(p)) return accept(p, "hkp", (unsigned)(i * 4), 0, cell);
 		if (!ReadBlock(p, l1, 64, n1)) continue; reads++;
 		for (size_t j = 0; j < n1; j++) {
 			uint32_t q = l1[j]; if (q == p || q < 0x10000 || q > 0x7FFF0000 || (q & 3)) continue;
-			if (LooksLikeWorld(q)) return accept(q, "vtable", (unsigned)(i * 4), (unsigned)(j * 4), p);
+			if (right(q)) return accept(q, "vtable", (unsigned)(i * 4), (unsigned)(j * 4), p);
 			if (hkw && Rd(q, l2, 12)) { reads2++; if (l2[2] == hkw && LooksLikeWorld(q)) return accept(q, "hkp", (unsigned)(i * 4), (unsigned)(j * 4), p); }
 		}
 	}
 	return 0;
 }
 // The actor's own cell does not always lead to the world (it did for some cells, not for others), so the player's cell is searched too.
-uint32_t PickFindWorld(uint32_t actor, uint32_t co, char* how, size_t howLen) {
+uint32_t PickFindWorld(uint32_t actor, uint32_t hkw, char* how, size_t howLen) {
 	uint32_t cell = 0; if (!Rd(actor + 0x40, &cell, 4) || cell < 0x10000) { snprintf(how, howLen, "actor has no parent cell"); return 0; }
-	uint32_t body = 0, hkb = 0, hkw = 0;
-	if (co) { Rd(co + 0x10, &body, 4); if (body) Rd(body + 8, &hkb, 4); if (hkb) Rd(hkb + 8, &hkw, 4); }
+	{ const uint32_t now = PickWorld(); uint32_t b = 0; if (hkw && LooksLikeWorld(now) && Rd(now + 8, &b, 4) && b == hkw) { g_cacheWorld = now; g_cacheHkw = hkw; snprintf(how, howLen, "the world in use"); return now; } }
 	if (hkw && hkw == g_cacheHkw && g_cacheWorld) { uint32_t b = 0; if (Rd(g_cacheWorld + 8, &b, 4) && b == hkw && LooksLikeWorld(g_cacheWorld)) { snprintf(how, howLen, "cached by hkpWorld %08X", hkw); return g_cacheWorld; } }   // one hkpWorld serves many cells
 	if (!hkw && cell == g_cacheCell && g_cacheWorld && LooksLikeWorld(g_cacheWorld)) { snprintf(how, howLen, "cached, cell %08X", cell); return g_cacheWorld; }
 	{ uint32_t gw = 0, b = 0; if (Rd(0x011CA0D8, &gw, 4) && LooksLikeWorld(gw) && (!hkw || (Rd(gw + 8, &b, 4) && b == hkw))) { g_cacheWorld = gw; g_cacheHkw = hkw; snprintf(how, howLen, "the game's world pointer 0x11CA0D8"); return gw; } }   // FalloutNV.exe: NiPointer<bhkWorld> set up at 0x541B80
 	uint32_t player = 0, pcell = 0; Rd(0x011DEA3C, &player, 4); if (player > 0x10000) Rd(player + 0x40, &pcell, 4);
 	unsigned r1 = 0, r2 = 0; uint32_t w = WalkCell(cell, hkw, how, howLen, r1, r2);
 	if (!w && pcell > 0x10000 && pcell != cell) { w = WalkCell(pcell, hkw, how, howLen, r1, r2); if (w) { size_t n = strlen(how); snprintf(how + n, howLen - n, " (player's cell)"); } }
-	if (!w) snprintf(how, howLen, "cells %08X/%08X, %u+%u pointers followed; co %08X body %08X hkpBody %08X hkpWorld %08X", cell, pcell, r1, r2, co, body, hkb, hkw);
+	if (!w) snprintf(how, howLen, "cells %08X/%08X, %u+%u pointers followed; hkpWorld %08X", cell, pcell, r1, r2, hkw);
 	return w;
 }
 

@@ -25,6 +25,30 @@ static void HoldUp(CoupleBody& b, CouplePart* real, const bool* has, float dt, f
 	b.owedPush = b.owedPush + push; b.owedTurn = b.owedTurn + a;
 	for (int i = 0; i < 21; i++) if (has[i]) { real[i].v = real[i].v + cross(a, real[i].p - c) + push; real[i].w = real[i].w + a; }
 }
+// Both hands to the belly: a soft spring on the hands (and half of it on the forearms), so the arms wrap around it however the body lies.
+static void Clutch(CouplePart* p, const bool* has, float dt, float share) {
+	const V3 left = p[14].p - p[18].p, up = p[10].p - p[7].p; V3 fwd = cross(left, up); const float l = len(fwd), w = len(left); if (l < 1e-3f || w < 1e-3f) return; fwd = fwd * (1.0f / l);
+	const V3 belly = (p[7].p + p[8].p) * 0.5f + fwd * 0.12f, bv = p[8].v;
+	for (int k = 0; k < 2; k++) {
+		const int hand = k ? 20 : 16, fore = hand - 1; if (has && !has[hand]) continue;
+		const V3 to = belly + left * ((k ? -0.05f : 0.05f) / w) - p[hand].p, a = Cap(to * 150.0f - (p[hand].v - bv) * 18.0f, 45.0f * share) * dt;
+		p[hand].v = p[hand].v + a; if (!has || has[fore]) p[fore].v = p[fore].v + a * 0.5f;
+	}
+}
+// A body lying on the floor is rolled onto its side: face down or flat on its back the floor keeps it straight, and it cannot curl up.
+static void RollToSide(CouplePart* p, const bool* has, float dt, float share) {
+	V3 up = p[10].p - p[0].p, left = p[14].p - p[18].p; const float ul = len(up), wl = len(left); if (ul < 0.1f || wl < 0.05f) return; up = up * (1.0f / ul); left = left * (1.0f / wl);
+	if (std::fabs(up.z) > 0.75f || p[10].p.z - std::min(p[3].p.z, p[6].p.z) > 0.8f) return;    // still upright
+	V3 fwd = cross(left, up); const float l = len(fwd); if (l < 0.1f) return; fwd = fwd * (1.0f / l);
+	V3 c{ 0, 0, 0 }; float n = 0, w = 0; for (int i = 0; i < 21; i++) if (!has || has[i]) { c = c + p[i].p; n += 1; if (i >= 7 && i <= 10) w += dot(p[i].w, up) * 0.25f; } if (n < 6) return; c = c * (1.0f / n);
+	// Turning about 'up' changes fwd.z by left.z, so this turns it by the shorter way until its front is level: on its side. Lifting a man off his front takes about 30 rad/s2.
+	const float side = left.z >= 0 ? 1.0f : -1.0f, most = 45.0f, spin = std::max(-most, std::min(most, -fwd.z * side * 70.0f - w * 12.0f)) * share * dt; const V3 t = up * spin;
+	for (int i = 0; i < 21; i++) if (!has || has[i]) { p[i].v = p[i].v + cross(t, p[i].p - c); p[i].w = p[i].w + t; }
+}
+void PainAlone(CouplePart* sim, float dt, float clutch, float side) {
+	if (clutch > 0) Clutch(sim, nullptr, dt, clutch);
+	if (side > 0) RollToSide(sim, nullptr, dt, side);
+}
 float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* real, const bool* has, float dt, float back, bool limp, bool first, V3 gravity, float* worst, int* worstPart) {
 	float sum = 0, mx = 0, speed = 0; int n = 0, mp = -1; V3 e[21], r[21];
 	b.age = back > 0 || first ? 0.0f : b.age + dt;                                               // the engine does not step every frame: between its steps the target goes on at its last speed
@@ -74,7 +98,11 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 		V3 q{ 0, 0, 0 }; for (int i = 0; i < 21; i++) q = q + sim[i].p * (1.0f / 21.0f);
 		if (!limp) for (int i = 0; i < 21; i++) { sim[i].v = sim[i].v + cross(b.owedTurn, sim[i].p - q) + b.owedPush; sim[i].w = sim[i].w + b.owedTurn; }
 		b.owedPush = b.owedTurn = V3{ 0, 0, 0 };
+		if (c.clutch > 0) Clutch(sim, nullptr, back, c.clutch);
+		if (c.side > 0) RollToSide(sim, nullptr, back, c.side);
 	}
+	if (c.clutch > 0 && !first) Clutch(real, has, dt, c.clutch);
+	if (c.side > 0 && !first) RollToSide(real, has, dt, c.side);
 	if (c.hold > 0 && !limp && !first) HoldUp(b, real, has, dt, c.hold);
 	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;
 	b.known = true; return sum / n;

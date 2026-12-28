@@ -218,8 +218,13 @@ struct Session {
 	CoupleBody couple; bool coupled = false; bool creature = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
 	bool throes = false; int reacts = 0; float lastReact = -9;                     // struggles on the floor once it is down; the last time a bullet made the engine react
+	NmBuild* fit = nullptr; V3 anchor[21];                       // a creature's own body, made from its own bone lengths (null: the man's), and where each part's joint is in it
+	Session() { for (int i = 0; i < 21; i++) anchor[i] = g_rig.part[i].anchor; }
+	~Session() { if (fit && g_api) g_api->nm_build_destroy(fit); }
+	Session(const Session&) = delete; Session& operator=(const Session&) = delete;
+	NmBuild* body() const { return fit ? fit : g_fit; }
 	float size = 1;                                             // how much bigger than a man a creature is; part of rootW.S, so the simulation sees a body of a man's size
-	V3 jitV{ 0, 0, 0 }, jitA{ 0, 0, 0 }; double jitSum = 0; unsigned jitN = 0;      // how much the game's chest body trembles: the change of its speed's change, frame by frame
+	V3 jitV{ 0, 0, 0 }, jitA{ 0, 0, 0 }; double jitSum = 0; unsigned jitN = 0; uint32_t jitNode = 0;      // how much the game's chest body trembles: the change of its speed's change, frame by frame
 	float letGo = 1;                                             // old drive: 1 = driven, falls to 0 once the body lies still, and the game has it back
 	struct DBody { uint32_t node, body, motion; V3 gap{ 0, 0, 0 }; };   // gap: the part of the way to its target that a creature's own bones never close (game units)
 	 std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
@@ -237,9 +242,41 @@ static bool CapturePose(const Session& s, V3* pos, Q* rq) {   // partRot = boneR
 		V3 pr, pa, pb; Q br, qa, qb;
 		if (!BoneRoot(s, s.bone[i], pr, br) || !BoneRoot(s, s.boneA[i], pa, qa) || !BoneRoot(s, s.boneB[i], pb, qb)) return false;
 		rq[i] = norm(mul(br, conj(g_rig.part[i].offset)));
-		pos[i] = (pa + pb) * 0.5f - rot(rq[i], g_rig.part[i].anchor);
+		pos[i] = (pa + pb) * 0.5f - rot(rq[i], s.anchor[i]);
 	}
 	return true;
+}
+// A creature's own body. Its limbs are not a man's times one number (a super mutant's thigh is 1.41 times, its shin 1.11), so a scaled man never fitted and was dragged along stiffly (v0.52).
+// Each joint is measured in its parent part's own frame from the pose it died in, which does not depend on that pose, and the engine's body is rebuilt on those lengths.
+static bool CreatureFit(Session& s) {
+	Q br[21], rq[21]; V3 at[21], ja, jb; Q t;
+	for (int i = 0; i < 21; i++) {
+		if (!BoneRoot(s, s.bone[i], ja, br[i])) return false; rq[i] = norm(mul(br[i], conj(g_rig.part[i].offset)));
+		if (!BoneRoot(s, s.boneA[i], ja, t) || !BoneRoot(s, s.boneB[i], jb, t)) return false; at[i] = (ja + jb) * 0.5f;
+	}
+	float J[63], R[84], old[3], ratio[21]; V3 now[21], was[21]; Q rot0[21]; int32_t parent[21]; int odd = 0, worst = -1; float worstTurn = 0;
+	for (int i = 0; i < 21; i++) {
+		float m, rad, half, pp[3], qq[4]; if (g_api->nm_build_part_info(g_fit, i, &m, &rad, &half, &parent[i]) < 0 || g_api->nm_build_part_joint(g_fit, i, old) < 0 || g_api->nm_build_part_frame(g_fit, i, pp, qq) < 0) return false;
+		was[i] = { old[0], old[1], old[2] }; rot0[i] = norm(Q{ qq[0], qq[1], qq[2], qq[3] }); memcpy(R + i * 4, qq, sizeof qq); const int p = parent[i]; ratio[i] = 1;
+		if (p < 0) now[i] = was[i];
+		else {
+			if (p >= i) return false;
+			const V3 man = rot(conj(rot0[p]), was[i] - was[p]), its = rot(conj(rq[p]), at[i] - at[p]); const float lm = len(man), li = len(its); V3 use = its;
+			ratio[i] = lm > 1e-4f ? li / lm : 1.0f;
+			if (!(ratio[i] > 0.35f && ratio[i] < 2.5f)) { odd++; use = man; }                    // a cut-off or missing bone: a man's length
+			else { const float c = dot(man, its) / (lm * li), turn = std::acos(std::max(-1.0f, std::min(1.0f, c))) * 57.3f; if (turn > worstTurn) { worstTurn = turn; worst = i; } }
+			now[i] = now[p] + rot(rot0[p], use);
+		}
+		J[i * 3] = now[i].x; J[i * 3 + 1] = now[i].y; J[i * 3 + 2] = now[i].z;
+	}
+	static int said = 0; const bool say = said++ < 12;
+	if (say) Log("observe[%u]: creature bones next to a man's, after sizing: thigh %.2f, shin %.2f, right shin %.2f | hip %.2f, spine %.2f %.2f %.2f %.2f, neck %.2f, head %.2f | clavicle %.2f, shoulder %.2f, upper arm %.2f, forearm %.2f; %d unusable; most turned: %s by %.0f degrees", s.id, ratio[2], ratio[3], ratio[6], ratio[1], ratio[7], ratio[8], ratio[9], ratio[10], ratio[11], ratio[12], ratio[13], ratio[14], ratio[15], ratio[16], odd, worst >= 0 ? g_rig.part[worst].ref.c_str() : "none", worstTurn);
+	if (odd > 5) { if (say) Log("observe[%u]: too few usable bones for a body of its own: the old drive", s.id); return false; }
+	NmBuild* b = g_api->nm_build_remap(g_fit, J, R, 0); if (!b) { char e[256] = ""; g_api->nm_last_error(e, sizeof e); if (say) Log("observe[%u]: no body of its own: %s", s.id, e); return false; }
+	V3 an[21];
+	for (int i = 0; i < 21; i++) { float pp[3], qq[4]; if (g_api->nm_build_part_frame(b, i, pp, qq) < 0) { g_api->nm_build_destroy(b); return false; } an[i] = rot(conj(norm(Q{ qq[0], qq[1], qq[2], qq[3] })), now[i] - V3{ pp[0], pp[1], pp[2] }); if (!(len(an[i]) < 2.0f)) { g_api->nm_build_destroy(b); return false; } }
+	for (int i = 0; i < 21; i++) s.anchor[i] = an[i];
+	s.fit = b; return true;
 }
 static void Free(Session* s) {
 	delete s->ground; s->ground = nullptr; delete s->gnext; s->gnext = nullptr; BuildFree(s->build); s->build = nullptr;
@@ -501,9 +538,10 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	s->dotCount = DamageTicks(actor, (DWORD)(g_x.dotWindow * 1000.0f));
 	uint32_t cvt = 0; Rd(actor, &cvt, 4); const bool isCreature = cvt == 0x10870AC; s->creature = isCreature;
 	// Creatures like feral ghouls have fewer spine bones: a missing one is replaced by the nearest bone of the chain (the first part to claim a bone keeps it).
+	bool lacks = false;
 	auto find = [&](const std::string& n) -> uint32_t {
 		auto it = bones.find(n); if (it != bones.end()) return it->second;
-		if (!isCreature) return 0;
+		if (!isCreature) return 0; lacks = true;
 		const char* alt[4] = { nullptr, nullptr, nullptr, nullptr };
 		if (n == "Bip01 Spine2") { alt[0] = "Bip01 Spine1"; alt[1] = "Bip01 Spine"; }
 		else if (n == "Bip01 Spine1") { alt[0] = "Bip01 Spine"; }
@@ -540,6 +578,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 		s->posPart[n] = pp; s->order.push_back(n);
 	}
 	std::stable_sort(s->order.begin(), s->order.end(), [](uint32_t a, uint32_t b) { return Depth(a) < Depth(b); });
+	if (isCreature && g_x.creatureBody && g_x.coupling && g_driveBodies && !lacks) CreatureFit(*s);      // ghouls lack spine bones and keep the old drive
 	V3 p[21]; Q q[21];
 	if (!CapturePose(*s, p, q)) { if (s->verbose) Log("observe[%u]: bone read failed", s->id); delete s; return; }
 	{ std::map<uint32_t, bool> seen;                                          // remember what each cached bone looked like, to notice the game replacing or freeing it
@@ -608,7 +647,7 @@ static void ProbeBodies(Session& s, const V3* p, LARGE_INTEGER c) {
 static bool TargetWorld(const Session& s, const V3* P, const Q* Qp, uint32_t n, WorldXform& w) {
 	auto ir = s.rotPart.find(n), ip = s.posPart.find(n); if (ir == s.rotPart.end() || ip == s.posPart.end()) return false;
 	const int rp = ir->second, pp = ip->second;
-	V3 joint = P[pp] + rot(Qp[pp], g_rig.part[pp].anchor);
+	V3 joint = P[pp] + rot(Qp[pp], s.anchor[pp]);
 	float Rb[9]; toMat(norm(mul(Qp[rp], g_rig.part[rp].offset)), Rb);
 	w = WorldXform{}; mulMM(s.rootW.R, Rb, w.R);
 	V3 t = mulMV(s.rootW.R, joint * (s.rootW.S / kUnit)); w.T[0] = s.rootW.T[0] + t.x; w.T[1] = s.rootW.T[1] + t.y; w.T[2] = s.rootW.T[2] + t.z; return true;
@@ -670,7 +709,7 @@ static void DriveBodies(Session& s, const float* tr, float dt) {
 static void CoupleInit(Session& s) {                             // where the joints are in each part's own frame: read from the new agent, before it is given the actor's pose
 	float tr[21 * 7]; if (g_api->nm_agent_get_part_transforms(s.agent, tr, 21) < 0) return;
 	for (int i = 0; i < 21; i++) {
-		int32_t par = -1, jp = -1; float m, rad, half, piv[3] = { 0, 0, 0 }, fr[4], lim[3], arm = 0; g_api->nm_build_part_info(g_fit, i, &m, &rad, &half, &par); g_api->nm_agent_get_joint(s.agent, i, &jp, piv, fr, lim, &arm);
+		int32_t par = -1, jp = -1; float m, rad, half, piv[3] = { 0, 0, 0 }, fr[4], lim[3], arm = 0; g_api->nm_build_part_info(s.body(), i, &m, &rad, &half, &par); g_api->nm_agent_get_joint(s.agent, i, &jp, piv, fr, lim, &arm);
 		auto local = [&](int k) { const float* t = tr + k * 7; return rot(conj(norm(Q{ t[3], t[4], t[5], t[6] })), V3{ piv[0] - t[0], piv[1] - t[1], piv[2] - t[2] }); };
 		s.couple.parent[i] = par >= 0 && par < 21 ? par : -1; s.couple.toJoint[i] = local(i); s.couple.toParentJoint[i] = par >= 0 && par < 21 ? local(par) : V3{ 0, 0, 0 };
 	}
@@ -685,7 +724,7 @@ static void LogBodies(const Session& s) {                        // what the gam
 	static int said = 0; if (said++ >= 1) return;
 	for (auto& d : s.dbodies) {
 		auto it = s.rotPart.find(d.node); if (it == s.rotPart.end()) continue; const int i = it->second; uint32_t sh = 0, vt = 0; float rad = 0, a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 }, im = 0, m = 0, er = 0, eh = 0; int32_t par;
-		Rd(d.motion - 0xE0 + 0x10, &sh, 4); if (sh) { Rd(sh, &vt, 4); Rd(sh + 0x10, &rad, 4); Rd(sh + 0x20, a, 12); Rd(sh + 0x30, b, 12); } Rd(d.motion + 0xCC, &im, 4); g_api->nm_build_part_info(g_fit, i, &m, &er, &eh, &par);
+		Rd(d.motion - 0xE0 + 0x10, &sh, 4); if (sh) { Rd(sh, &vt, 4); Rd(sh + 0x10, &rad, 4); Rd(sh + 0x20, a, 12); Rd(sh + 0x30, b, 12); } Rd(d.motion + 0xCC, &im, 4); g_api->nm_build_part_info(s.body(), i, &m, &er, &eh, &par);
 		Log("body: %-18s shape %08X radius %.3f m, (%.2f %.2f %.2f) (%.2f %.2f %.2f), mass %.1f | Delirium's: radius %.3f m, half length %.3f m, mass %.1f", g_rig.part[i].ref.c_str(), vt, rad * 0.1f, a[0], a[1], a[2], b[0], b[1], b[2], im > 0 ? 1.0f / im : 0.0f, er, eh, m);
 	}
 }
@@ -724,8 +763,8 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 		arm[i] = mulMTV(s.rootW.R, V3{ c[0], c[1], c[2] } - T) * toM - p[i];                              // from the part's centre to the body's centre of mass, which is what its speed belongs to
 		real[i].v = mulMTV(s.rootW.R, V3{ l[0], l[1], l[2] }) * toM - cross(real[i].w, arm[i]);
 	}
-	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? DramaPush(g_x.drama) : 1.0f;
-	CoupleCfg c; c.push = g_x.couplePush * pk; c.pushAngular = g_x.couplePushAngular * pk; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
+	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? (DramaPush(g_x.drama)) : 1.0f, soft = s.fit ? 0.77f : 1.0f;   // soft: a big body shakes less when it is pushed a little less (tools/creature_test.py)
+	CoupleCfg c; c.push = g_x.couplePush * pk * soft; c.pushAngular = g_x.couplePushAngular * pk * soft; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
 	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.5 s, and when it is meant to sink to its knees
 		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.5f));
 	}
@@ -1105,10 +1144,10 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (!meshed) AddFloor(s.world, 0, 0, s.floorDrop > 0 ? -s.floorDrop - 0.02f : 0.0f, g_x.floorHalfFlat);
 	if (!meshed && g_worldCollision && g_groundReady && !s.groundFailed) { s.meshed = true; s.gLow = s.floorDrop > 0 ? -s.floorDrop : 0.0f; s.gcx = 1e6f; }   // killed in the air or over a drop: look for the real ground at once instead of keeping the flat floor
 	const double T1 = NowMs();
-	s.agent = g_api->nm_agent_create(g_fit, zero, 0.0f, 0.3f);
+	s.agent = g_api->nm_agent_create(s.body(), zero, 0.0f, 0.3f);
 	if (!s.agent) return false;
 	g_api->nm_agent_set_mode(s.agent, NM_MODE_LEAD);
-	if (g_x.coupling && g_driveBodies && (!s.creature || g_x.coupleCreatures)) CoupleInit(s);   // creatures keep the old drive unless [Drive] CoupleCreatures=1 (their ragdolls are built differently and got launched)
+	if (g_x.coupling && g_driveBodies && (!s.creature || g_x.coupleCreatures || s.fit)) CoupleInit(s);   // creatures without a body of their own keep the old drive unless [Drive] CoupleCreatures=1 (their ragdolls are built differently and got launched)
 	g_api->nm_agent_set_part_states(s.agent, st, 21); g_api->nm_agent_set_zero_pose(s.agent, zp, 21);
 	const double T2 = NowMs();
 	V3 chest = p[10], cv = vel[10]; float hs = std::sqrt(cv.x * cv.x + cv.y * cv.y);
@@ -1224,7 +1263,7 @@ static void Drive(Session& s, const float* tr) {
 	for (uint32_t n : s.order) {
 		int rp = s.rotPart[n], pp = s.posPart[n];
 		WorldXform now, l0; if (!NodeWorld(n, now) || !NodeLocal(n, l0)) continue;
-		V3 joint = P[pp] + rot(Qp[pp], g_rig.part[pp].anchor);
+		V3 joint = P[pp] + rot(Qp[pp], s.anchor[pp]);
 		float Rb[9]; toMat(norm(mul(Qp[rp], g_rig.part[rp].offset)), Rb);
 		WorldXform w{}; mulMM(s.rootW.R, Rb, w.R);
 		V3 t = mulMV(s.rootW.R, joint * (s.rootW.S / kUnit)); w.T[0] = s.rootW.T[0] + t.x; w.T[1] = s.rootW.T[1] + t.y; w.T[2] = s.rootW.T[2] + t.z; w.S = now.S;       // scale is fixed up below from the parent and the local scale
@@ -1487,7 +1526,8 @@ static bool Step(Session& s) {
 				}
 			}
 			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else { PainOldDrive(s, stepNow ? sdt : 0.0f); DriveBodies(s, s.tr, dt); }
-			for (auto& d : s.dbodies) if (d.node == s.bone[10]) { float c[3], l[3], a[3]; if (!GameGetBodyMotion(d.body, c, l, a)) break; const V3 v = V3{ l[0], l[1], l[2] } * (7.0f * kUnit), da = v - s.jitV; if (s.frame > 5) { s.jitSum += len(da - s.jitA); s.jitN++; } s.jitV = v; s.jitA = da; break; }
+			{ static const int spine[3] = { 10, 8, 7 }; if (!s.jitNode) for (int k : spine) { for (auto& d : s.dbodies) if (d.node == s.bone[k]) s.jitNode = d.node; if (s.jitNode) break; } }
+			for (auto& d : s.dbodies) if (d.node == s.jitNode) { float c[3], l[3], a[3]; if (!GameGetBodyMotion(d.body, c, l, a)) break; const V3 v = V3{ l[0], l[1], l[2] } * (7.0f * kUnit), da = v - s.jitV; if (s.frame > 5) { s.jitSum += len(da - s.jitA); s.jitN++; } s.jitV = v; s.jitA = da; break; }
 			if (s.coupled && s.frame > 10 && s.kind != 3) {                                               // a runaway: the body shoots off (seen once: the player's corpse rising 50 m). Stop it dead and give it back to the game
 				float c3[3], v3[3]; const bool got = g_api->nm_agent_get_com(s.agent, c3, v3) >= 0; const float up = got ? v3[2] : 0, sp = got ? std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2]) : 0;
 				if (s.realFast > 40.0f || up > 8.0f || sp > 30.0f) {
@@ -1556,14 +1596,14 @@ static std::vector<Watched> g_watch;
 static void WatchAdd(const Session& s) {
 	uint32_t ref = 0, vt = 0; WorldXform w; if (s.knock || !s.phase || !Rd(s.actor, &vt, 4) || vt != s.vt0 || !Rd(s.actor + 0xC, &ref, 4) || ref != s.refId || !NodeWorld(s.bone[10], w)) return;
 	const float* r = s.rootW.T; const float dx = (w.T[0] - r[0]) * kUnit, dy = (w.T[1] - r[1]) * kUnit, dz = (w.T[2] - r[2]) * kUnit, far_ = std::sqrt(dx * dx + dy * dy);
-	if (s.jitN) Log("observe[%u]: trembling: the chest's speed jumped by %.3f m/s a frame on average (%s drive, size %.2f)", s.id, s.jitSum / s.jitN, s.coupled ? "one-body" : "old", s.size);
+	if (s.jitN) Log("observe[%u]: trembling: the chest's speed jumped by %.3f m/s a frame on average (%s drive, size %.2f)", s.id, s.jitSum / s.jitN, s.fit ? "one-body, own body" : s.coupled ? "one-body" : "old", s.size);
 	Log("observe[%u]: %s: its chest ended %.1f m from where it died, %.1f m above its feet there%s", s.id, ActorName(s.actor).c_str(), far_, dz, far_ > 8.0f || dz < -3.0f || dz > 3.0f ? "  <-- FAR" : "");
 	if (g_watch.size() < 40) { const DWORD t = GetTickCount(); g_watch.push_back({ s.actor, ref, vt, s.bone[10], { w.T[0], w.T[1], w.T[2] }, t, t + 1000, s.id, ActorName(s.actor), { w.T[0], w.T[1], w.T[2] }, 0.0 }); }
 }
 static void WatchTick() {
 	const DWORD now = GetTickCount(); static int said = 0;
 	for (size_t i = 0; i < g_watch.size();) {
-		Watched& a = g_watch[i]; { WorldXform q; uint32_t rf = 0; if (now - a.start < 10000 && Rd(a.actor + 0xC, &rf, 4) && rf == a.ref && NodeWorld(a.node, q)) { a.path += len(V3{ q.T[0] - a.last[0], q.T[1] - a.last[1], q.T[2] - a.last[2] }) * kUnit; memcpy(a.last, q.T, 12); } }
+		Watched& a = g_watch[i]; { WorldXform q; uint32_t rf = 0; if (now - a.start < 10000 && Rd(a.actor + 0xC, &rf, 4) && rf == a.ref && NodeWorld(a.node, q)) { const float step = len(V3{ q.T[0] - a.last[0], q.T[1] - a.last[1], q.T[2] - a.last[2] }) * kUnit; if (step < 2.0f) a.path += step; memcpy(a.last, q.T, 12); } }
 		if ((int)(now - a.next) < 0) { i++; continue; } a.next = now + 1000;
 		uint32_t vt = 0, ref = 0, root = 0, flags = 0, nodeFlags = 0; WorldXform w; const char* why = nullptr; float moved = 0;
 		if (!Rd(a.actor, &vt, 4) || vt != a.vt || !Rd(a.actor + 0xC, &ref, 4) || ref != a.ref) why = "the game removed the actor";

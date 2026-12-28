@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.52**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.53**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -64,7 +64,13 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.52 (not confirmed in game yet). The v0.51 log: super mutants (base 0003A147) still jittery.
+- v0.53 (not confirmed in game yet). The user on v0.52: super mutants "look very stiff".
+  - The log: thigh 1.41, shin 1.11, upper arm 1.34, forearm 1.38 of a man's, so no single size fits; bodies 11 to 12.5 units apart, balance lost after 0.1 to 0.5 s.
+  - `CreatureFit` (observe.cpp) measures each joint in its parent part's frame and rebuilds the engine's body on that (`nm_build_remap`); `s.fit`, `s.anchor`, `s.body()`. Such creatures use the one-body coupling, pushed 0.77 as hard. `[Drive] CreatureBody=0` = v0.52. Creatures lacking spine bones (ghouls) keep the old drive.
+  - Offline (`creature_test.py`, now with the mutant's real proportions; `creature_fit_test.py` checks the measuring): 2.7 units apart instead of 13.6, joints bend 2.14 instead of 1.67 rad/s standing. Jitter goes UP to a man's level (standing 0.065 against 0.018, curled up 0.050 against 0.025; a man 0.065 / 0.029). The early loss of balance was not reproduced offline.
+  - Log: "creature bones next to a man's" ("most turned" by many degrees would mean the bones' axes differ from a man's).
+  - Elias Turner: the user thinks it is a bug in the Long 15 mod, and accepts that. Nothing to do here.
+- v0.52 (mutants stiff). The v0.51 log: super mutants (base 0003A147) still jittery.
   - Cause: their legs are 1.41 times a man's, and a man-sized simulation drove them; all 6 were pulled out of shape within 0.1 to 0.4 s. `BodySize` measures thigh, shin, upper arm and forearm against the player, and the result is multiplied into `rootW.S`, so everything in the root frame is in a man's metres (`s.size`; world distances need kUnit / s.size). `[Drive] CreatureSize=0` = as before.
   - Offline (`creature_test.py`, jitter standing / curled up): v0.51 0.064 / 0.020, sized 0.022 / 0.027, a man on the one-body drive 0.065 / 0.029. One-body on an unsized mutant 0.091 / 0.136, sized 0.094 / 0.040: probably why coupling launched creatures. If they still jitter, try `CoupleCreatures=1` next.
   - Log: "creature size", "trembling" (each kill), "corpse[n] ... kept moving after it was left to the game".

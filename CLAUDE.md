@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.50**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.51**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -24,7 +24,7 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
   - build the engine on the host with `cargo build -p delirium-sdk --release`;
   - build the test library: `g++ -O2 -w -std=c++17 -shared -fPIC -Isrc src/couple.cpp tools/couple_capi.cpp -o couple.so`;
   - run `python3 tools/couple_test.py <libdelirium_physics.so> couple.so`.
-- Other offline tests are in `tools/`: pick_test, findworld_test, statics_test, ground_test, bones_test, drama_test, statics_check, world_test (collision world in slices, needs the host engine), weapon_test.
+- Other offline tests are in `tools/`: pick_test, findworld_test, creature_test, statics_test, ground_test, bones_test, drama_test, statics_check, world_test (collision world in slices, needs the host engine), weapon_test.
 
 ## Game facts (FalloutNV.exe 1.4.0.525)
 - Havok unit = game units / 7. kUnit = 0.0142875 m per game unit.
@@ -64,7 +64,10 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.50 (not confirmed in game yet). New offline test: `tools/end_test.py ENGINE COUPLE.so SEED collapse|headless|gut|creature`.
+- v0.51 (not confirmed in game yet). The v0.50 log: 81 kills, collision found in all; the user: "very good", but super mutant corpses jitter, and an NPC (Elias Turner) vanished once.
+  - Jitter: creatures use the old drive, whose targets their bones cannot reach (about 20 units short), so it tugged at them until the session ran out. `DriveBodies` now learns that gap once the body is down, blends with the body's own speed, and lets go (`letGo`). Offline (`tools/creature_test.py`) corpse jitter fell from 0.042 to 0.003.
+  - The vanished NPC could not be traced: the log had no names or positions. Now each kill logs the name, IDs and where the chest ended ("<-- FAR"), and `WatchTick` follows each corpse for 30 s ("corpse[n]: ... the game removed the actor / hidden / fell away").
+- v0.50 (the user: "very good"). New offline test: `tools/end_test.py ENGINE COUPLE.so SEED collapse|headless|gut|creature`.
   - Missing floor: from about kill 13 of each log the collision world had 0 triangles. Very likely (not proven) the user had gone indoors: the actor's Havok world was only looked up through the pelvis, which has no body, so the outdoor world (0x11CA0D8) was used unchecked. `BodyWorld` now asks every bone, `UseWorld` selects that world before each step, and an empty world or one whose floor only a ray finds is refused and replaced by sampled ground. Log: "ray: bhkWorld X, hkpWorld Y", "no floor in the game's collision".
   - `shotRelax` is really sent now (a comment had swallowed it), `BalanceFallSeconds` 0.6. Offline, without it a body takes 5.8 s to go down once its strength is gone (median), with it 0.9 s.
   - Headless: up for 0.8 s, then limp over 0.3 s.

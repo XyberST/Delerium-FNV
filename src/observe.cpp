@@ -218,7 +218,9 @@ struct Session {
 	CoupleBody couple; bool coupled = false; bool creature = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
 	bool throes = false; int reacts = 0; float lastReact = -9;                     // struggles on the floor once it is down; the last time a bullet made the engine react
-	struct DBody { uint32_t node, body, motion; }; std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
+	float letGo = 1;                                             // old drive: 1 = driven, falls to 0 once the body lies still, and the game has it back
+	struct DBody { uint32_t node, body, motion; V3 gap{ 0, 0, 0 }; };   // gap: the part of the way to its target that a creature's own bones never close (game units)
+	 std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
 };
 static std::vector<Session*> g_active; static std::map<uint32_t, DWORD> g_recent, g_recentKnock;
 
@@ -612,7 +614,12 @@ static bool SetupDriveBodies(Session& s) {
 	if (s.verbose) Log("observe[%u]: driving %u of the game's bodies by velocity", s.id, (unsigned)s.dbodies.size());
 	return s.dbodies.size() >= 10;
 }
-static void DriveBodies(Session& s, const float* tr) {
+// A creature's bones do not match the human simulation, so its bodies never reach their targets (about 20 units short in the v0.50 log). Pulling at them all the same made the corpses jitter until the session ran out.
+// So once it is down that gap is learnt and left alone, a body keeps part of its own speed instead of being overruled every frame, and it is let go of when nothing more is to come (tools/creature_test.py).
+static void DriveBodies(Session& s, const float* tr, float dt) {
+	const bool standing = s.balancing && !s.relaxed;
+	if (standing || s.tlNext < s.tl.size() || s.knock || s.drown) s.letGo = 1; else if (s.letGo < 1 || (s.simTime > 1.0f && g_api->nm_agent_has_fallen(s.agent) != 0)) s.letGo = std::max(0.0f, s.letGo - dt / 0.5f);
+	const float keep = 1.0f - (1.0f - std::exp(-dt * 25.0f)) * s.letGo, learn = standing || s.kind >= 3 ? 0.0f : std::min(1.0f, dt / (s.tlNext < s.tl.size() ? 1.5f : 0.4f));   // slower while a reaction still plays, or it would learn the curl away
 	V3 P[21]; Q Qp[21];
 	for (int i = 0; i < 21; i++) { P[i] = { tr[i * 7], tr[i * 7 + 1], tr[i * 7 + 2] }; Qp[i] = norm({ tr[i * 7 + 3], tr[i * 7 + 4], tr[i * 7 + 5], tr[i * 7 + 6] }); }
 	const float tau = g_x.driveTau, maxLin = g_driveMax * (s.kind >= 3 ? 2.0f : 1.0f) / kUnit / 7.0f, maxAng = g_x.driveMaxAngular;
@@ -626,7 +633,7 @@ static void DriveBodies(Session& s, const float* tr) {
 	for (auto& d : s.dbodies) {
 		WorldXform tw, now; if (!TargetWorld(s, P, Qp, d.node, tw) || !NodeWorld(d.node, now)) continue;
 		if (now.S < g_x.hiddenScale * (s.rootW.S != 0 ? s.rootW.S : 1.0f)) continue;                 // a cut-off limb is the game's business
-		V3 e{ tw.T[0] - now.T[0], tw.T[1] - now.T[1], tw.T[2] - now.T[2] }; errSum += len(e); n++; if (len(e) > errMax) { errMax = len(e); auto wp = s.rotPart.find(d.node); s.driveWorstPart = wp == s.rotPart.end() ? -1 : wp->second; }
+		V3 e{ tw.T[0] - now.T[0], tw.T[1] - now.T[1], tw.T[2] - now.T[2] }; d.gap = d.gap + (e - d.gap) * learn; e = e - d.gap; errSum += len(e); n++; if (len(e) > errMax) { errMax = len(e); auto wp = s.rotPart.find(d.node); s.driveWorstPart = wp == s.rotPart.end() ? -1 : wp->second; }
 		if (len(e) > g_x.driveMaxCatchUp) e = e * (g_x.driveMaxCatchUp / len(e));                                  // never ask for more than about 0.7 m of catching up at once
 		V3 lin = e * (g_driveGain * soft / tau / 7.0f); float ll = len(lin); if (ll > maxLin) lin = lin * (maxLin / ll); lin = lin + fall;
 		float Re[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) Re[r * 3 + c] = tw.R[r * 3] * now.R[c * 3] + tw.R[r * 3 + 1] * now.R[c * 3 + 1] + tw.R[r * 3 + 2] * now.R[c * 3 + 2];   // target * current^T
@@ -634,7 +641,8 @@ static void DriveBodies(Session& s, const float* tr) {
 		float sh = std::sqrt(std::max(0.0f, 1.0f - q.w * q.w)); float ang = 2.0f * std::atan2(sh, q.w);
 		V3 axis = sh > 1e-4f ? V3{ q.x / sh, q.y / sh, q.z / sh } : V3{ 0, 0, 0 }; V3 w = axis * (ang * g_driveAngGain * soft / tau);   // turning is driven more gently than moving: the game's joints do not allow Delirium's every twist
 		float wl = len(w); if (wl > maxAng) w = w * (maxAng / wl);
-		const float lv[3] = { lin.x, lin.y, lin.z }, av[3] = { w.x, w.y, w.z }; GameSetBodyVelocity(d.body, lv, av);
+		{ float c[3], l[3], a[3]; if (GameGetBodyMotion(d.body, c, l, a)) { lin = lin * (1.0f - keep) + V3{ l[0], l[1], l[2] } * keep; w = w * (1.0f - keep) + V3{ a[0], a[1], a[2] } * keep; } }
+		const float lv[3] = { lin.x, lin.y, lin.z }, av[3] = { w.x, w.y, w.z }; if (s.letGo > 0) GameSetBodyVelocity(d.body, lv, av);
 	}
 	s.nWritten = n; if (n) { float m = errSum / n; if (s.firstErr < 0) s.firstErr = m; s.driveErr = m; s.driveMaxErr = errMax; }
 }
@@ -721,7 +729,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 
 // When the drive ends, the bodies still carry the last velocity we gave them. Left alone they shoot off once ("the corpse jumps"), so stop them first.
 static void StopDrive(Session& s) {
-	if (s.coupled) return;                                        // coupled bodies carry their own speed, nothing to stop
+	if (s.coupled || s.letGo <= 0) return;                        // coupled bodies carry their own speed, nothing to stop
 	const float z[3] = { 0, 0, 0 };
 	for (auto& d : s.dbodies) GameSetBodyVelocity(d.body, z, z);
 }
@@ -1460,7 +1468,7 @@ static bool Step(Session& s) {
 					}
 				}
 			}
-			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else { PainOldDrive(s, stepNow ? sdt : 0.0f); DriveBodies(s, s.tr); }
+			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else { PainOldDrive(s, stepNow ? sdt : 0.0f); DriveBodies(s, s.tr, dt); }
 			if (s.coupled && s.frame > 10 && s.kind != 3) {                                               // a runaway: the body shoots off (seen once: the player's corpse rising 50 m). Stop it dead and give it back to the game
 				float c3[3], v3[3]; const bool got = g_api->nm_agent_get_com(s.agent, c3, v3) >= 0; const float up = got ? v3[2] : 0, sp = got ? std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2]) : 0;
 				if (s.realFast > 40.0f || up > 8.0f || sp > 30.0f) {
@@ -1470,7 +1478,7 @@ static bool Step(Session& s) {
 			}
 			if (s.coupled) {                                                                              // should not happen: something carried the body off (a teleport)
 				if (s.frame > 8 && s.driveErr > 110.0f && s.rt - s.lastResync > 0.5f) { ResyncAgent(s); s.lastResync = s.rt; s.resyncs++; static int said = 0; if (said++ < 12) Log("observe[%u]: the two bodies are %.0f units apart, simulation moved to the game's", s.id, s.driveErr); }
-			} else if (g_x.resync && s.frame > 8) {                                                               // held back by geometry the simulation does not know: move it to where the bodies are
+			} else if (g_x.resync && s.frame > 8 && s.letGo >= 1) {                                                               // held back by geometry the simulation does not know: move it to where the bodies are
 				const bool high = s.driveErr > g_x.resyncMean || (s.driveMaxErr > g_x.resyncMax && s.driveErr > g_x.resyncMin);
 				if (s.driveErr < g_x.resyncMean * 0.6f && s.driveMaxErr < g_x.resyncMax * 0.6f) s.resyncArmed = true;   // the error has to come back down before another resync
 				if (high && s.resyncArmed) {
@@ -1482,7 +1490,7 @@ static bool Step(Session& s) {
 					}
 				} else if (!high) s.errFrames = 0;
 			}
-			if (s.simTime >= g_x.driveGiveUpSeconds && s.driveErr > g_x.driveGiveUpDistance) {                                              // Delirium and the game's bodies have parted ways (blocked, or the bodies are not following): the game carries on alone
+			if (s.letGo >= 1 && s.simTime >= g_x.driveGiveUpSeconds && s.driveErr > g_x.driveGiveUpDistance) {                                              // Delirium and the game's bodies have parted ways (blocked, or the bodies are not following): the game carries on alone
 				s.endWhy = "the drive giving up"; Log("observe[%u]: the game's bodies are %.0f units from the target after %u frames, leaving the corpse to the game", s.id, s.driveErr, s.frame);
 				StopDrive(s); Free(&s); return false;
 			}
@@ -1499,7 +1507,7 @@ static bool Step(Session& s) {
 		  if (s.mode == 1) Log("observe[%u]   body drive: mean distance to the target %.1f units", s.id, s.driveErr);
 		  if (dev > 1.0f && s.mode == 0) { std::string nm; NodeName(worstN, nm); Log("observe[%u]   worst bone '%s' off by (%.1f %.1f %.1f)", s.id, nm.c_str(), worstD.x, worstD.y, worstD.z); } }
 		const bool agony = s.knock && !s.unconscious && g_x.knockAgony && (s.knockState != 3 || g_x.knockOutAgony);
-		if (s.drown ? s.simTime >= g_x.drownSeconds + 6.0f : agony ? s.simTime >= 60.0f : (s.calmT >= g_x.restSeconds || s.simTime >= g_simSeconds)) {
+		if (s.drown ? s.simTime >= g_x.drownSeconds + 6.0f : agony ? s.simTime >= 60.0f : (s.calmT >= g_x.restSeconds || s.simTime >= g_simSeconds || (s.mode == 1 && !s.coupled && s.letGo <= 0))) {
 			Free(&s);
 			if (s.mode == 1) { s.endWhy = "coming to rest"; StopDrive(s); Log("observe[%u]: at rest after %u frames, the game's bodies carry on from here", s.id, s.frame); return false; }
 			if ((g_release || (g_probe && s.id <= 2)) && !s.cos.empty()) {                                    // hand the resting corpse to the game: its bodies become simulated again, so it can be grabbed and dragged like a vanilla one
@@ -1519,7 +1527,37 @@ static bool Step(Session& s) {
 	return true;
 }
 
+// ---- where the corpses go: names, and a look at each for 30 s after its session (one was reported to have vanished)
+static std::string ActorName(uint32_t actor) {
+	uint32_t base = 0, ref = 0, id = 0, np = 0; char n[41] = {}; Rd(actor + 0xC, &ref, 4); if (Rd(actor + 0x20, &base, 4) && base) { Rd(base + 0xC, &id, 4); if (Rd(base + 0xD4, &np, 4) && np > 0x10000) for (int i = 0; i < 40; i++) { char c = 0; if (!Rd(np + i, &c, 1) || !c) break; if ((unsigned char)c < 32 || (unsigned char)c > 126) { n[0] = 0; break; } n[i] = c; } }
+	char b[120]; snprintf(b, sizeof b, "%s (ref %08X, base %08X)", n[0] ? n : "no name", ref, id); return b;
+}
+struct Watched { uint32_t actor, ref, vt, node; float at[3]; DWORD start, next; unsigned id; std::string name; };
+static std::vector<Watched> g_watch;
+static void WatchAdd(const Session& s) {
+	uint32_t ref = 0, vt = 0; WorldXform w; if (s.knock || !s.phase || !Rd(s.actor, &vt, 4) || vt != s.vt0 || !Rd(s.actor + 0xC, &ref, 4) || ref != s.refId || !NodeWorld(s.bone[10], w)) return;
+	const float* r = s.rootW.T; const float dx = (w.T[0] - r[0]) * kUnit, dy = (w.T[1] - r[1]) * kUnit, dz = (w.T[2] - r[2]) * kUnit, far_ = std::sqrt(dx * dx + dy * dy);
+	Log("observe[%u]: %s: its chest ended %.1f m from where it died, %.1f m above its feet there%s", s.id, ActorName(s.actor).c_str(), far_, dz, far_ > 8.0f || dz < -3.0f || dz > 3.0f ? "  <-- FAR" : "");
+	if (g_watch.size() < 40) { const DWORD t = GetTickCount(); g_watch.push_back({ s.actor, ref, vt, s.bone[10], { w.T[0], w.T[1], w.T[2] }, t, t + 1000, s.id, ActorName(s.actor) }); }
+}
+static void WatchTick() {
+	const DWORD now = GetTickCount(); static int said = 0;
+	for (size_t i = 0; i < g_watch.size();) {
+		Watched& a = g_watch[i]; if ((int)(now - a.next) < 0) { i++; continue; } a.next = now + 1000;
+		uint32_t vt = 0, ref = 0, root = 0, flags = 0, nodeFlags = 0; WorldXform w; const char* why = nullptr; float moved = 0;
+		if (!Rd(a.actor, &vt, 4) || vt != a.vt || !Rd(a.actor + 0xC, &ref, 4) || ref != a.ref) why = "the game removed the actor";
+		else if (Rd(a.actor + 8, &flags, 4) && (flags & 0x820)) why = "the game disabled or deleted the actor";
+		else if (!(root = ActorRoot(a.actor))) why = "its 3D was unloaded";
+		else if (Rd(root + 0x30, &nodeFlags, 4) && (nodeFlags & 1)) why = "its 3D was hidden";
+		else if (!NodeWorld(a.node, w)) why = "its bones were replaced";
+		else { const float d[3] = { w.T[0] - a.at[0], w.T[1] - a.at[1], w.T[2] - a.at[2] }; moved = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * kUnit; if (!(moved < 5.0f)) why = d[2] * kUnit < -3.0f ? "it fell away" : "it moved off"; }
+		if (why && said++ < 60) Log("corpse[%u]: %s: %s, %.0f s after it came to rest (%.1f m)", a.id, a.name.c_str(), why, (now - a.start) / 1000.0, moved);
+		if (why || now - a.start > 30000) { g_watch.erase(g_watch.begin() + i); continue; } i++;
+	}
+}
+
 void ObserveReset() {
+	g_watch.clear();
 	g_pos.clear(); g_gsDirty = true; g_dyingSince.clear(); g_deadSince.clear(); g_recentKnock.clear(); g_refusedLarge.clear();                                          // save load, new game, exit to menu: every actor pointer we hold becomes invalid
 	for (Session* s : g_active) { Free(s); delete s; }
 	if (!g_active.empty()) Log("observe: game state changed, released %u sessions", (unsigned)g_active.size());
@@ -1825,7 +1863,7 @@ void ObserveTick() {
 	PollReloadKey();
 	if (g_x.flinch || g_x.crippleStagger) LivingTick();
 	if (g_x.playerDeath) PlayerWatch();
-	KnockWatch();
+	KnockWatch(); WatchTick();
 	while (g_qr != g_qw) { uint32_t a = (uint32_t)g_q[g_qr & 15]; g_qr++; Begin(a); }
 	static bool compat = false; if (!compat) { compat = true; if (GetModuleHandleA("InvoluntaryDischargeNVSE.dll")) Log("compat: Involuntary Discharge is loaded: its patches (Actor::Kill, DamageEquipment) do not overlap our hooks, and the recoil it applies to a body is fed into the Delirium simulation (TapImpulses=1)"); }
 	{ static unsigned pst = 0; uint32_t pl = 0, pls = 1; if (++pst % 3 == 0 && Rd(0x011DEA3C, &pl, 4) && pl && Rd(pl + 0x108, &pls, 4) && pls == 0) SamplePos(pl, GetTickCount()); if (g_pos.size() > 800) g_pos.clear(); }
@@ -1835,7 +1873,7 @@ void ObserveTick() {
 		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); g_buildSpent = 0; const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
 		if (!starting) g_frameMs += c - g_buildSpent; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
 		if (keep) { i++; continue; }
-		PerfLog(*g_active[i]); Free(g_active[i]); delete g_active[i]; g_active.erase(g_active.begin() + i);
+		PerfLog(*g_active[i]); WatchAdd(*g_active[i]); Free(g_active[i]); delete g_active[i]; g_active.erase(g_active.begin() + i);
 	}
 	if (g_x.frameBudgetMs > 0) {                                                                   // over budget: step slower, back up when there is room again
 		if (g_active.empty()) g_lodScale = 1.0f;

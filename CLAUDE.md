@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.51**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.52**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -64,7 +64,12 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.51 (not confirmed in game yet). The v0.50 log: 81 kills, collision found in all; the user: "very good", but super mutant corpses jitter, and an NPC (Elias Turner) vanished once.
+- v0.52 (not confirmed in game yet). The v0.51 log: super mutants (base 0003A147) still jittery.
+  - Cause: their legs are 1.41 times a man's, and a man-sized simulation drove them; all 6 were pulled out of shape within 0.1 to 0.4 s. `BodySize` measures thigh, shin, upper arm and forearm against the player, and the result is multiplied into `rootW.S`, so everything in the root frame is in a man's metres (`s.size`; world distances need kUnit / s.size). `[Drive] CreatureSize=0` = as before.
+  - Offline (`creature_test.py`, jitter standing / curled up): v0.51 0.064 / 0.020, sized 0.022 / 0.027, a man on the one-body drive 0.065 / 0.029. One-body on an unsized mutant 0.091 / 0.136, sized 0.094 / 0.040: probably why coupling launched creatures. If they still jitter, try `CoupleCreatures=1` next.
+  - Log: "creature size", "trembling" (each kill), "corpse[n] ... kept moving after it was left to the game".
+  - Elias Turner (ref 1C003A7E) comes from a mod at load index 1C. He was disabled or deleted 1.9 s after his second death, not by us: the plugin has no code that does that. The user was asked to try it with Enabled=0.
+- v0.51 (mutant jitter not fixed by it). The v0.50 log: 81 kills, collision found in all; the user: "very good", but super mutant corpses jitter, and an NPC (Elias Turner) vanished once.
   - Jitter: creatures use the old drive, whose targets their bones cannot reach (about 20 units short), so it tugged at them until the session ran out. `DriveBodies` now learns that gap once the body is down, blends with the body's own speed, and lets go (`letGo`). Offline (`tools/creature_test.py`) corpse jitter fell from 0.042 to 0.003.
   - The vanished NPC could not be traced: the log had no names or positions. Now each kill logs the name, IDs and where the chest ended ("<-- FAR"), and `WatchTick` follows each corpse for 30 s ("corpse[n]: ... the game removed the actor / hidden / fell away").
 - v0.50 (the user: "very good"). New offline test: `tools/end_test.py ENGINE COUPLE.so SEED collapse|headless|gut|creature`.

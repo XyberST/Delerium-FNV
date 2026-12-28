@@ -33,13 +33,13 @@ class Run:
     def __init__(s,scene,mode,fps=44,fat=1.6,massmul=1.0,p=None,limk=1.0):
         s.p=dict(DEF,**(p or {})); s.lim=np.full(N,.9)*limk; s.lim[[7,8,9,10,11,12]]=.35*limk; s.lim[[1,4]]=1.2*limk; s.lim[[2,5,15,19]]=1.6*limk; s.lim[[14,18]]=1.5*limk; s.lim[[3,6]]=.6*limk
         s.mode=mode; s.dt=1/fps; s.w=world_for(scene); s.a=P(L.nm_agent_create(fit,fa([0,0,0]),f(0),f(0.3))); s.t=0
-        tr=(f*147)(); L.nm_agent_get_part_transforms(s.a,tr,21); T=np.array(tr).reshape(21,7).astype(float); s.T0=T
+        tr=(f*147)(); L.nm_agent_get_part_transforms(s.a,tr,21); T=np.array(tr).reshape(21,7).astype(float); s.T0=T; size=s.p.get('size',1); s.view=s.p.get('view',1); T[:,:3]*=size      # size: the real body next to a man; view: how much the simulation's metres are stretched to fit it
         s.par=[];s.joint=[];s.m=[]; geo=[]
         low=1e9
         for i in range(N):
             m,r,h,par=f(),f(),f(),C.c_int32(); L.nm_build_part_info(fit,i,C.byref(m),C.byref(r),C.byref(h),C.byref(par)); piv=(f*3)(); jp=C.c_int32(); L.nm_agent_get_joint(s.a,i,C.byref(jp),piv,(f*4)(),(f*3)(),None)
-            s.par.append(par.value); s.joint.append(np.array(piv[:])); s.m.append(m.value*(massmul if i%3 else 1)); geo.append((r.value*(fat),h.value))
-            a=abs(rv(T[i,3:7],np.array([0,1.0,0]))[2])*h.value; low=min(low,T[i,2]-a-r.value*fat)
+            s.par.append(par.value); s.joint.append(np.array(piv[:])*size); s.m.append(m.value*(massmul if i%3 else 1)); geo.append((r.value*fat*size,h.value*size))
+            a=abs(rv(T[i,3:7],np.array([0,1.0,0]))[2])*h.value; low=min(low,T[i,2]-(a+r.value*fat)*size)
         s.m=np.array(s.m); s.up=-low; s.I=np.array([max(1e-4,s.m[i]*(geo[i][0]**2*.4+geo[i][1]**2/3)) for i in range(N)]); s.es=[]; scene_low=low
         b=''
         for i in range(N):
@@ -55,19 +55,19 @@ class Run:
         s.la=[rv(qc(T[i,3:7]),s.joint[i]-T[i,:3]) for i in range(N)]; s.lp=[rv(qc(T[s.par[i],3:7]),s.joint[i]-T[s.par[i],:3]) if s.par[i]>=0 else None for i in range(N)]
         v=np.zeros((N,3)); v[:]=scene['v']; w0=np.zeros((N,3)); s.setv(v,w0)
         s.push_agent(v,w0)
-        L.nm_agent_set_zero_pose(s.a,fa(T),21)
-        L.nm_agent_task_shot(s.a,s.w,None,10,fa(T[10,:3]),fa(scene['dir']),f(scene['health']))
+        TZ=T.copy(); TZ[:,:3]/=s.view; L.nm_agent_set_zero_pose(s.a,fa(TZ),21)
+        L.nm_agent_task_shot(s.a,s.w,None,10,fa(TZ[10,:3]),fa(scene['dir']),f(scene['health']))
         s.bal=scene.get('bal',0); s.relaxed=s.bal==0; s.resyncs=0; s.last=-9; s.err=0;s.mx=0; s.armed=True; s.ef=0; s.log=[]; s.acc=0
     def st(s):
         q=s.d.qpos.reshape(N,7); v=s.d.qvel.reshape(N,6); Q=q[:,[4,5,6,3]]; return q[:,:3].copy(),Q.copy(),v[:,:3].copy(),rv(Q,v[:,3:])
     def setv(s,v,w):
         Q=s.d.qpos.reshape(N,7)[:,[4,5,6,3]]; z=s.d.qvel.reshape(N,6); z[:,:3]=v; z[:,3:]=rv(qc(Q),w)
     def push_agent(s,v,w,keep=1):
-        x,Q,_,_=s.st(); L.nm_agent_set_part_states(s.a,fa(np.concatenate([x,Q,v*keep,w*keep],1)),21)
+        x,Q,_,_=s.st(); L.nm_agent_set_part_states(s.a,fa(np.concatenate([x/s.view,Q,v*keep/s.view,w*keep],1)),21)
     def agent(s):
         tr=(f*147)(); L.nm_agent_get_part_transforms(s.a,tr,21); T=np.array(tr).reshape(21,7).astype(float); v=np.zeros((N,3)); w=np.zeros((N,3)); a,b=(f*3)(),(f*3)()
         for i in range(N): L.nm_agent_get_part_velocity(s.a,i,a,b); v[i]=a[:]; w[i]=b[:]
-        return T[:,:3],T[:,3:7],v,w
+        return T[:,:3]*s.view,T[:,3:7],v*s.view,w
     def frame(s):
         dt=s.dt; s.t+=dt
         if not s.relaxed and (s.t>=s.bal or L.nm_agent_has_fallen(s.a)):
@@ -87,13 +87,13 @@ class Run:
         I=s.I; a=I[pa]/(I[pa]+I[ch]); np.add.at(w,ch,-need*a[:,None]); np.add.at(w,pa,need*(1-a)[:,None]); s.setv(v,w)
     def new(s,dt):   # src/couple.cpp itself
         if not hasattr(s,'cb'):
-            s.cb=P(CP.cb_new((C.c_int32*21)(*s.par),fa([a if a is not None else [0,0,0] for a in s.lp]),fa(s.la))); s.n=0; s.acc2=0
+            s.cb=P(CP.cb_new((C.c_int32*21)(*s.par),fa([a/s.view if a is not None else [0,0,0] for a in s.lp]),fa(np.array(s.la)/s.view))); s.n=0; s.acc2=0
         s.n+=1; s.acc2+=dt; back=0; every=s.p.get('every',1)
         rate=s.p.get('rate')      # as observe.cpp does it: the engine steps once that much time has gathered
         if (s.acc2>=1/rate-1e-9 or s.n<=2) if rate else (s.n%every==0 or s.n<=2): L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
-        X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); A=fa(np.concatenate([X,QQ,av,aw],1)); B=fa(np.concatenate([x,Q,v,w],1)); wr=f()
+        X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); k=s.view; A=fa(np.concatenate([X/k,QQ,av/k,aw],1)); B=fa(np.concatenate([x/k,Q,v/k,w],1)); wr=f()
         cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==17; s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed and not getattr(s,'busy',False)),int(s.n<=1),C.byref(wr)); s.mx=wr.value
-        b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float),b[:,10:13].astype(float))
+        b=np.array(B).reshape(21,13); s.setv(b[:,7:10].astype(float)*k,b[:,10:13].astype(float))
         if back: L.nm_agent_set_part_states(s.a,A,21)
         m=CP.cb_moved(s.cb)
         if back and m!=getattr(s,'moved',0):      # put somewhere else: the engine keeps its old contacts and would pull it straight back, so they are dropped first (far away, nothing around)

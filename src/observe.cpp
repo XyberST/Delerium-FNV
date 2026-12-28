@@ -218,6 +218,8 @@ struct Session {
 	CoupleBody couple; bool coupled = false; bool creature = false; V3 gravity{ 0, 0, -9.81f };   // [Drive] Coupling: the link to the game's ragdoll; the game's gravity in the root frame, m/s^2
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
 	bool throes = false; int reacts = 0; float lastReact = -9;                     // struggles on the floor once it is down; the last time a bullet made the engine react
+	float size = 1;                                             // how much bigger than a man a creature is; part of rootW.S, so the simulation sees a body of a man's size
+	V3 jitV{ 0, 0, 0 }, jitA{ 0, 0, 0 }; double jitSum = 0; unsigned jitN = 0;      // how much the game's chest body trembles: the change of its speed's change, frame by frame
 	float letGo = 1;                                             // old drive: 1 = driven, falls to 0 once the body lies still, and the game has it back
 	struct DBody { uint32_t node, body, motion; V3 gap{ 0, 0, 0 }; };   // gap: the part of the way to its target that a creature's own bones never close (game units)
 	 std::vector<DBody> dbodies; float firstErr = -1;                // the game's collision objects we keyframed; wake calls already looked at
@@ -394,7 +396,7 @@ static void BuildWork(WorldBuild& b, bool force = false) {       // force: as fa
 }
 
 static unsigned HiddenMask(const Session& s) {                    // bit i set = rig part i's bone is scaled to (almost) nothing, i.e. cut off
-	const float base = s.rootW.S != 0 ? s.rootW.S : 1.0f; unsigned m = 0;
+	const float base = (s.rootW.S != 0 ? s.rootW.S : 1.0f) / s.size; unsigned m = 0;
 	for (int i = 0; i < 21; i++) { WorldXform w; if (NodeWorld(s.bone[i], w) && w.S < g_x.hiddenScale * base) m |= 1u << i; }
 	return m;
 }
@@ -410,7 +412,7 @@ static unsigned LimbPartMask(int flags) {
 	return m;
 }
 static int HiddenLimb(const Session& s) {                        // index of a rig part whose bone is scaled to (almost) nothing, or -1
-	const float base = s.rootW.S != 0 ? s.rootW.S : 1.0f;
+	const float base = (s.rootW.S != 0 ? s.rootW.S : 1.0f) / s.size;
 	for (int i = 0; i < 21; i++) { WorldXform w; if (NodeWorld(s.bone[i], w) && w.S < g_x.hiddenScale * base) return i; }
 	return -1;
 }
@@ -422,6 +424,18 @@ static float LegLength(uint32_t actor) {
 	auto b = CollectBones(root); auto t = b.find("Bip01 L Thigh"), c = b.find("Bip01 L Calf"); if (t == b.end() || c == b.end()) return -1.0f;
 	WorldXform a, d; if (!NodeWorld(t->second, a) || !NodeWorld(c->second, d)) return -1.0f;
 	const float dx = a.T[0] - d.T[0], dy = a.T[1] - d.T[1], dz = a.T[2] - d.T[2]; return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+// How big an actor's skeleton is next to the player's: thigh, shin, upper arm, forearm, and their mean (the legs count double). -1 when it cannot be read. Turning a joint does not change these lengths.
+static float BodySize(uint32_t actor, float r[4]) {
+	static float man[4] = { -1, -1, -1, -1 }; static const char* seg[4][2] = { { "Bip01 L Thigh", "Bip01 L Calf" }, { "Bip01 L Calf", "Bip01 L Foot" }, { "Bip01 L UpperArm", "Bip01 L Forearm" }, { "Bip01 L Forearm", "Bip01 L Hand" } };
+	auto read = [&](uint32_t a, float o[4]) {
+		const uint32_t root = ActorRoot(a); for (int i = 0; i < 4; i++) o[i] = -1; if (!root) return; auto b = CollectBones(root);
+		for (int i = 0; i < 4; i++) { auto u = b.find(seg[i][0]), v = b.find(seg[i][1]); WorldXform x, y; if (u == b.end() || v == b.end() || !NodeWorldUnhidden(u->second, x) || !NodeWorldUnhidden(v->second, y)) continue; o[i] = len(V3{ x.T[0] - y.T[0], x.T[1] - y.T[1], x.T[2] - y.T[2] }); }
+	};
+	if (man[0] <= 0) { uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl) read(pl, man); }
+	float a[4], sum = 0, n = 0; read(actor, a);
+	for (int i = 0; i < 4; i++) { r[i] = a[i] > 1 && man[i] > 1 ? a[i] / man[i] : -1.0f; if (r[i] > 0.3f && r[i] < 4.0f) { const float w = i < 2 ? 2.0f : 1.0f; sum += r[i] * w; n += w; } }
+	return n > 0 ? sum / n : -1.0f;
 }
 static float BodyRatio(uint32_t actor) {
 	static float base = -1.0f; if (base <= 0) { uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl) base = LegLength(pl); }
@@ -507,6 +521,10 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 		if (said3++ < 40) Log("observe[%u]: actor %08X is %.2f times the player's leg length (%s)", s->id, actor, ratio, cvt == 0x10870AC ? "creature" : "character");
 		if (cvt == 0x10870AC && ratio < g_x.smallScale) { Log("observe[%u]: creature %08X is too small for a human body (%.2f), left to the game", s->id, actor, ratio); g_refusedLarge[actor] = now; delete s; return; }
 		if (!g_x.largeActors && ratio > g_x.largeScale) { Log("observe[%u]: actor %08X is large (%.2f), left to the game (LargeActors=0)", s->id, actor, ratio); g_refusedLarge[actor] = now; delete s; return; } } }
+	if (isCreature && g_x.creatureSize) {                                    // up to v0.51 a super mutant, 1.41 times a man, was driven by a man's body: it was pulled out of shape at once and trembled
+		float r[4]; const float k = BodySize(actor, r); if (k > 0.5f && k < 2.5f && std::fabs(k - 1.0f) > 0.03f) { s->size = k; s->rootW.S = (s->rootW.S != 0 ? s->rootW.S : 1.0f) * k; }
+		static int said4 = 0; if (said4++ < 40) Log("observe[%u]: creature size: thigh %.2f, shin %.2f, upper arm %.2f, forearm %.2f of a man's: the simulation is sized %.2f", s->id, r[0], r[1], r[2], r[3], s->size);
+	}
 	if (g_skipDismembered) {                                                                // a cut-off limb is hidden by scaling its bone to nothing; only those actors are left to the game
 		const int limbFlags = ActorDismemberFlags(actor); s->hiddenMask = HiddenMask(*s) | LimbPartMask(limbFlags);
 		if (limbFlags > 0) { static int lf = 0; if (lf++ < 20) Log("observe[%u]: dismembered-limb flags %04X: cut-off rig parts %06X (bones scaled away: %06X)", s->id, limbFlags, LimbPartMask(limbFlags), HiddenMask(*s)); }
@@ -531,7 +549,7 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 	if (g_calibrate || g_worldCollision) EnsureWorld(*s);
 	if (g_x.fall && PickWorld() && g_groundReady) {                                          // how far above the floor is it? (shot mid-air, thrown off a ledge)
 		const float* r = s->rootW.T; const float from[3] = { r[0], r[1], r[2] + 20.0f }, to[3] = { r[0], r[1], r[2] - 6000.0f }; bool hit = false; float fr = 1, nrm[3] = {};
-		if (PickCast(from, to, g_groundFilter, hit, fr, nrm) && hit) { const float drop = 20.0f + fr * 6020.0f - 20.0f; if (drop > g_x.fallMinHeight) s->floorDrop = drop * kUnit; }
+		if (PickCast(from, to, g_groundFilter, hit, fr, nrm) && hit) { const float drop = 20.0f + fr * 6020.0f - 20.0f; if (drop > g_x.fallMinHeight) s->floorDrop = drop * kUnit / s->size; }
 	}
 	if ((g_calibrate || (g_worldCollision && g_groundAuto)) && !g_calibDone && PickWorld()) { bool done = CalibrateRays(*s); if (done || ++g_calibTries >= 6) g_calibDone = true; }   // retried on later kills until it has run
 	
@@ -632,7 +650,7 @@ static void DriveBodies(Session& s, const float* tr, float dt) {
 	float errSum = 0, errMax = 0; unsigned n = 0;
 	for (auto& d : s.dbodies) {
 		WorldXform tw, now; if (!TargetWorld(s, P, Qp, d.node, tw) || !NodeWorld(d.node, now)) continue;
-		if (now.S < g_x.hiddenScale * (s.rootW.S != 0 ? s.rootW.S : 1.0f)) continue;                 // a cut-off limb is the game's business
+		if (now.S < g_x.hiddenScale * (s.rootW.S != 0 ? s.rootW.S : 1.0f) / s.size) continue;                 // a cut-off limb is the game's business
 		V3 e{ tw.T[0] - now.T[0], tw.T[1] - now.T[1], tw.T[2] - now.T[2] }; d.gap = d.gap + (e - d.gap) * learn; e = e - d.gap; errSum += len(e); n++; if (len(e) > errMax) { errMax = len(e); auto wp = s.rotPart.find(d.node); s.driveWorstPart = wp == s.rotPart.end() ? -1 : wp->second; }
 		if (len(e) > g_x.driveMaxCatchUp) e = e * (g_x.driveMaxCatchUp / len(e));                                  // never ask for more than about 0.7 m of catching up at once
 		V3 lin = e * (g_driveGain * soft / tau / 7.0f); float ll = len(lin); if (ll > maxLin) lin = lin * (maxLin / ll); lin = lin + fall;
@@ -984,14 +1002,14 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		const HitRec hr = g_x.hitData ? RecentHit(s.actor, GetTickCount()) : HitRec(); int part = -1;
 		if (hr.ok && !(hr.flags & 0x2000)) {
 			float pp[21][3]; for (int i = 0; i < 21; i++) { pp[i][0] = p[i].x; pp[i][1] = p[i].y; pp[i][2] = p[i].z; }
-			const V3 a = mulMTV(s.rootW.R, V3{ hr.at[0] - s.rootW.T[0], hr.at[1] - s.rootW.T[1], hr.at[2] - s.rootW.T[2] }) * kUnit; const float at[3] = { a.x, a.y, a.z };
+			const V3 a = mulMTV(s.rootW.R, V3{ hr.at[0] - s.rootW.T[0], hr.at[1] - s.rootW.T[1], hr.at[2] - s.rootW.T[2] }) * (kUnit / s.size); const float at[3] = { a.x, a.y, a.z };
 			part = PartOfLocation(hr.loc, at, pp);
 		}
 		if (part >= 0) locFrom = "from the game";
 		else {                                                                                 // no record: what the player's crosshair was on, against the pose it was shot in
 			float ray[6], pp[21][3]; for (int i = 0; i < 21; i++) { pp[i][0] = s.p0[i].x; pp[i][1] = s.p0[i].y; pp[i][2] = s.p0[i].z; }
 			if (!blast && LastAim(s.actor, GetTickCount(), ray)) {
-				const V3 o = mulMTV(s.rootW.R, V3{ ray[0] - s.rootW.T[0], ray[1] - s.rootW.T[1], ray[2] - s.rootW.T[2] }) * kUnit, d = mulMTV(s.rootW.R, V3{ ray[3], ray[4], ray[5] }); const float oo[3] = { o.x, o.y, o.z }, dd[3] = { d.x, d.y, d.z };
+				const V3 o = mulMTV(s.rootW.R, V3{ ray[0] - s.rootW.T[0], ray[1] - s.rootW.T[1], ray[2] - s.rootW.T[2] }) * (kUnit / s.size), d = mulMTV(s.rootW.R, V3{ ray[3], ray[4], ray[5] }); const float oo[3] = { o.x, o.y, o.z }, dd[3] = { d.x, d.y, d.z };
 				part = PartOnRay(oo, dd, pp); locFrom = part >= 0 ? "from your aim" : "your aim was off it, guessed from the kick";
 			}
 		}
@@ -1021,7 +1039,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (g_x.momentum > 0.0f && !s.knock) {                                                         // the speed it was running at: only what the game's own ragdoll did not already carry over is added
 		auto pit = g_pos.find(s.actor);
 		if (pit != g_pos.end() && GetTickCount() - pit->second.vt < 1500) {
-			const V3 mr = mulMTV(s.rootW.R, V3{ pit->second.vx, pit->second.vy, 0.0f });
+			const V3 mr = mulMTV(s.rootW.R, V3{ pit->second.vx, pit->second.vy, 0.0f }) * (1.0f / s.size);
 			if (len(mr) > 0.3f) { s.runSpeed = len(mr); s.tripDir = mr * (1.0f / len(mr)); }
 			const float ml = len(mr), along = ml > 0.01f ? (vMean.x * mr.x + vMean.y * mr.y) / ml : 0.0f;                 // a kick the other way is the bullet's, not lost speed
 			const V3 d = ml > 0.01f ? mr * (std::min(ml, std::max(0.0f, ml - along)) / ml) : V3{ 0, 0, 0 };
@@ -1362,7 +1380,7 @@ static bool Step(Session& s) {
 		uint32_t ls = 0xFFFF; Rd(s.actor + 0x108, &ls, 4);
 		if (ls != 1 && ls != 2) { if (s.verbose) Log("observe[%u]: actor is no longer dying or dead (life state %u), session over", s.id, ls); return false; }
 	}
-	if (ActorRoot(s.actor) != s.root) { if (s.verbose) Log("observe[%u]: actor or its 3D is gone, session over", s.id); return false; }
+	if (ActorRoot(s.actor) != s.root) { uint32_t fl = 0; Rd(s.actor + 8, &fl, 4); s.endWhy = (fl & 0x820) ? "the game or another mod's script removing the actor" : "its 3D being unloaded"; if (s.verbose) Log("observe[%u]: actor or its 3D is gone, session over", s.id); return false; }
 	if (s.mode != 1 && g_skipDismembered && (s.frame & 3) == 0) { int hid = HiddenLimb(s); if (hid >= 0) { Log("observe[%u]: a limb was cut off ('%s' scaled away), handing the corpse back to the game", s.id, g_rig.part[hid].ref.c_str()); return false; } }
 	if (s.frame > 5 && !s.cos.empty()) {                                                      // the game woke one of the bodies we keyframed (grabbing, an impulse): give the corpse back
 		LONG w = g_ww; if (w - s.wakeSeen > 32) s.wakeSeen = w - 32;
@@ -1469,6 +1487,7 @@ static bool Step(Session& s) {
 				}
 			}
 			if (s.coupled) CoupleBodies(s, dt, stepNow ? sdt : 0.0f); else { PainOldDrive(s, stepNow ? sdt : 0.0f); DriveBodies(s, s.tr, dt); }
+			for (auto& d : s.dbodies) if (d.node == s.bone[10]) { float c[3], l[3], a[3]; if (!GameGetBodyMotion(d.body, c, l, a)) break; const V3 v = V3{ l[0], l[1], l[2] } * (7.0f * kUnit), da = v - s.jitV; if (s.frame > 5) { s.jitSum += len(da - s.jitA); s.jitN++; } s.jitV = v; s.jitA = da; break; }
 			if (s.coupled && s.frame > 10 && s.kind != 3) {                                               // a runaway: the body shoots off (seen once: the player's corpse rising 50 m). Stop it dead and give it back to the game
 				float c3[3], v3[3]; const bool got = g_api->nm_agent_get_com(s.agent, c3, v3) >= 0; const float up = got ? v3[2] : 0, sp = got ? std::sqrt(v3[0] * v3[0] + v3[1] * v3[1] + v3[2] * v3[2]) : 0;
 				if (s.realFast > 40.0f || up > 8.0f || sp > 30.0f) {
@@ -1532,26 +1551,29 @@ static std::string ActorName(uint32_t actor) {
 	uint32_t base = 0, ref = 0, id = 0, np = 0; char n[41] = {}; Rd(actor + 0xC, &ref, 4); if (Rd(actor + 0x20, &base, 4) && base) { Rd(base + 0xC, &id, 4); if (Rd(base + 0xD4, &np, 4) && np > 0x10000) for (int i = 0; i < 40; i++) { char c = 0; if (!Rd(np + i, &c, 1) || !c) break; if ((unsigned char)c < 32 || (unsigned char)c > 126) { n[0] = 0; break; } n[i] = c; } }
 	char b[120]; snprintf(b, sizeof b, "%s (ref %08X, base %08X)", n[0] ? n : "no name", ref, id); return b;
 }
-struct Watched { uint32_t actor, ref, vt, node; float at[3]; DWORD start, next; unsigned id; std::string name; };
+struct Watched { uint32_t actor, ref, vt, node; float at[3]; DWORD start, next; unsigned id; std::string name; float last[3]; double path; };
 static std::vector<Watched> g_watch;
 static void WatchAdd(const Session& s) {
 	uint32_t ref = 0, vt = 0; WorldXform w; if (s.knock || !s.phase || !Rd(s.actor, &vt, 4) || vt != s.vt0 || !Rd(s.actor + 0xC, &ref, 4) || ref != s.refId || !NodeWorld(s.bone[10], w)) return;
 	const float* r = s.rootW.T; const float dx = (w.T[0] - r[0]) * kUnit, dy = (w.T[1] - r[1]) * kUnit, dz = (w.T[2] - r[2]) * kUnit, far_ = std::sqrt(dx * dx + dy * dy);
+	if (s.jitN) Log("observe[%u]: trembling: the chest's speed jumped by %.3f m/s a frame on average (%s drive, size %.2f)", s.id, s.jitSum / s.jitN, s.coupled ? "one-body" : "old", s.size);
 	Log("observe[%u]: %s: its chest ended %.1f m from where it died, %.1f m above its feet there%s", s.id, ActorName(s.actor).c_str(), far_, dz, far_ > 8.0f || dz < -3.0f || dz > 3.0f ? "  <-- FAR" : "");
-	if (g_watch.size() < 40) { const DWORD t = GetTickCount(); g_watch.push_back({ s.actor, ref, vt, s.bone[10], { w.T[0], w.T[1], w.T[2] }, t, t + 1000, s.id, ActorName(s.actor) }); }
+	if (g_watch.size() < 40) { const DWORD t = GetTickCount(); g_watch.push_back({ s.actor, ref, vt, s.bone[10], { w.T[0], w.T[1], w.T[2] }, t, t + 1000, s.id, ActorName(s.actor), { w.T[0], w.T[1], w.T[2] }, 0.0 }); }
 }
 static void WatchTick() {
 	const DWORD now = GetTickCount(); static int said = 0;
 	for (size_t i = 0; i < g_watch.size();) {
-		Watched& a = g_watch[i]; if ((int)(now - a.next) < 0) { i++; continue; } a.next = now + 1000;
+		Watched& a = g_watch[i]; { WorldXform q; uint32_t rf = 0; if (now - a.start < 10000 && Rd(a.actor + 0xC, &rf, 4) && rf == a.ref && NodeWorld(a.node, q)) { a.path += len(V3{ q.T[0] - a.last[0], q.T[1] - a.last[1], q.T[2] - a.last[2] }) * kUnit; memcpy(a.last, q.T, 12); } }
+		if ((int)(now - a.next) < 0) { i++; continue; } a.next = now + 1000;
 		uint32_t vt = 0, ref = 0, root = 0, flags = 0, nodeFlags = 0; WorldXform w; const char* why = nullptr; float moved = 0;
 		if (!Rd(a.actor, &vt, 4) || vt != a.vt || !Rd(a.actor + 0xC, &ref, 4) || ref != a.ref) why = "the game removed the actor";
-		else if (Rd(a.actor + 8, &flags, 4) && (flags & 0x820)) why = "the game disabled or deleted the actor";
+		else if (Rd(a.actor + 8, &flags, 4) && (flags & 0x820)) why = (flags & 0x20) ? "the game or another mod's script deleted the actor" : "the game or another mod's script disabled the actor";
 		else if (!(root = ActorRoot(a.actor))) why = "its 3D was unloaded";
 		else if (Rd(root + 0x30, &nodeFlags, 4) && (nodeFlags & 1)) why = "its 3D was hidden";
 		else if (!NodeWorld(a.node, w)) why = "its bones were replaced";
 		else { const float d[3] = { w.T[0] - a.at[0], w.T[1] - a.at[1], w.T[2] - a.at[2] }; moved = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * kUnit; if (!(moved < 5.0f)) why = d[2] * kUnit < -3.0f ? "it fell away" : "it moved off"; }
 		if (why && said++ < 60) Log("corpse[%u]: %s: %s, %.0f s after it came to rest (%.1f m)", a.id, a.name.c_str(), why, (now - a.start) / 1000.0, moved);
+		if ((why || now - a.start > 30000) && a.path > 0.5) { static int said2 = 0; if (said2++ < 40) Log("corpse[%u]: %s: kept moving after it was left to the game: its chest travelled %.2f m in the first 10 s and ended %.2f m away", a.id, a.name.c_str(), a.path, moved); }
 		if (why || now - a.start > 30000) { g_watch.erase(g_watch.begin() + i); continue; } i++;
 	}
 }

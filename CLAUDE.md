@@ -1,6 +1,6 @@
 # DeliriumFNV: notes for Claude
 
-DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.54**.
+DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style active ragdolls, using the Delirium physics engine (https://github.com/YoucefNabil/delirium-physics, `skyrim` branch). It was ported from Skyrim Delirium (Nexus SSE mod 196333). The version is in `src/version.h` (log line and DLL properties). Current version: **0.55**.
 
 ## How to work with the user
 - Be terse and direct. No preamble or padding. When corrected, acknowledge it and fix it; don't defend the old answer.
@@ -64,7 +64,11 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
-- v0.54 (not confirmed in game yet; the v0.53 mutants had not been tested either). Death faces: `src/face.cpp`, ini `[Face]`, `tools/face_test.cpp` (made-up memory and a stand-in for the game's update).
+- v0.55 (not confirmed in game yet). The user on v0.54: fine, mutants no longer jittery, but they "straighten up too much" and "dont really grab their wounds".
+  - The log: the mutants' bodies 15 to 21 units from the simulation (people 4 to 7), hips rising 0.80 -> 1.00 m, and the joints on `Bip01 Spine2` turned 84 to 164 degrees from a man's, another angle at each kill: that bone's axes do not go with the trunk. Inferred, the real skeleton was not seen; the log now prints it ("skeleton:", "joints turned", "strayed").
+  - `src/frames.h`: pelvis and spine directions from joint positions, every frame, for creatures with their own body (`s.trunk`; `[Drive] CreatureTrunk=0` = v0.54). `HoldUp` is 0.3 of a man's for them.
+  - Offline (`tools/hunch_test.py`, a hunched mutant whose spine axes drift 80 degrees; seeds 1 and 51): lean 43 -> 24 deg and hand at the wound 54 to 57% before; 43 -> 33 to 37 deg and 98 to 100% now. The stand-in's gap was only 4.8 units, so not all of the 15 to 21 is explained.
+- v0.54 (faces confirmed by the log: all 20 people, first drawn within 0.02 s, 0.002 ms a frame; the user: "its fine"). Death faces: `src/face.cpp`, ini `[Face]`, `tools/face_test.cpp` (made-up memory and a stand-in for the game's update).
   - Layout from public reverse-engineering headers (yvileapsis/yui-nvse, frakkin64/commonlibnv), offsets only: BSFaceGenNiNode+0xAC -> BSFaceGenAnimationData; layers of 15 expressions / 17 modifiers / 16 phonemes: speech 0x10/0x94/0xC8, animation 0x24/0x38/0x4C, shown 0x74/0xA8/0xDC; +0x18C must update, +0x18E dead.
   - The game copies a non-empty animation block to the shown one and redraws the head every frame it stays so; we empty it once the values were taken (after death; before that it stays, or blinks and lips would win). Life state 2 calls SetDead, which empties the layers and shuts the eyes: written again.
   - People only: not creatures, the player, knocked-down actors or headless bodies. Off when DeathFaceMorphs.dll (Randomized Death Faces; the DLL's name is a guess from its ini) is loaded.

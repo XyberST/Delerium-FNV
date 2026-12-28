@@ -25,3 +25,6 @@ extern "C" void cb_alone(float* sim, float dt, float clutch, float side) {      
 	PainAlone(s, dt, clutch, side);
 	for (int i = 0; i < 21; i++) { o3(sim + i * 13 + 7, s[i].v); o3(sim + i * 13 + 10, s[i].w); }
 }
+
+#include "frames.h"
+extern "C" int cb_trunk(const float* j, float* q) { V3 at[21]; for (int i = 0; i < 21; i++) at[i] = { j[i * 3], j[i * 3 + 1], j[i * 3 + 2] }; Q o[5]; if (!TrunkFrames(at, o)) return 0; for (int k = 0; k < 5; k++) { q[k * 4] = o[k].x; q[k * 4 + 1] = o[k].y; q[k * 4 + 2] = o[k].z; q[k * 4 + 3] = o[k].w; } return 1; }

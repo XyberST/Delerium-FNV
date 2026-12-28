@@ -15,11 +15,11 @@ for i in range(21):
 fit=P(L.nm_build_remap(base,fa(J0),fa(rots),C.c_uint32(0x1FFFFF)))
 N=21
 def frame(b,i): p,q=(f*3)(),(f*4)(); L.nm_build_part_frame(b,i,p,q); return np.array(p[:]),np.array(q[:])
-def shaped(b,ratio):     # the same body with other bone lengths: ratio[i] stretches the way from the parent's joint to joint i (observe.cpp, CreatureFit)
+def shaped(b,ratio,E=None):     # E: how far each part's axes are misread; the same body with other bone lengths: ratio[i] stretches the way from the parent's joint to joint i (observe.cpp, CreatureFit)
     J=[]; R=[]; O=[]
     for i in range(21):
         m,r,h,par=f(),f(),f(),C.c_int32(); L.nm_build_part_info(b,i,C.byref(m),C.byref(r),C.byref(h),C.byref(par)); o=(f*3)(); L.nm_build_part_joint(b,i,o); o=np.array(o[:]); O.append(o)
-        J.append(o*ratio[0] if par.value<0 else J[par.value]+(o-O[par.value])*ratio[i]); R.append(frame(b,i)[1])
+        w=o-O[par.value] if par.value>=0 else o; w=w if E is None or par.value<0 else rv(R[par.value],rv(qc(E[par.value]),rv(qc(R[par.value]),w))); J.append(o*ratio[0] if par.value<0 else J[par.value]+w*ratio[i]); R.append(frame(b,i)[1])
     return P(L.nm_build_remap(b,fa(J),fa(R),C.c_uint32(0)))
 CP=C.CDLL(os.path.abspath(sys.argv[2])); CP.cb_new.restype=P; CP.cb_step.restype=f; CP.cb_helped.restype=C.c_float; CP.cb_helped.argtypes=[C.c_void_p]; CP.cb_strength.restype=f; CP.cb_strength.argtypes=[P]; CP.cb_weaken.argtypes=[P,f]
 def qm(a,b):
@@ -60,24 +60,32 @@ class Run:
         s.SUB=max(1,round(s.dt*480)); xml=f'<mujoco><option timestep="{s.dt/s.SUB}" iterations="60" integrator="implicitfast"/><worldbody><geom type="plane" pos="0 0 {min(low,0)}" size="30 30 .1" contype="2" conaffinity="1" friction="0.8" solref="0.01 1"/>{W}{b}</worldbody><equality>{e}</equality></mujoco>'
         s.M=mujoco.MjModel.from_xml_string(xml); s.d=mujoco.MjData(s.M); mujoco.mj_forward(s.M,s.d)
         s.la=[rv(qc(T[i,3:7]),s.joint[i]-T[i,:3]) for i in range(N)]; s.lp=[rv(qc(T[s.par[i],3:7]),s.joint[i]-T[s.par[i],:3]) if s.par[i]>=0 else None for i in range(N)]
-        s.sla=np.array(s.la)/s.view; s.slp=[None if a is None else a/s.view for a in s.lp]; s.off=np.zeros((N,3))
+        s.sla=np.array(s.la)/s.view; s.slp=[None if a is None else a/s.view for a in s.lp]; s.E=np.array(s.p.get('E') if s.p.get('E') is not None else [[0,0,0,1.]]*N)      # E: the plugin reads part i's axes turned by this
         if s.p.get('real'):                # joints of the simulated body in its own parts, and how far its part centres are from the real ones
             sb=s.p.get('body') or fit; L.nm_agent_destroy(s.a); s.a=P(L.nm_agent_create(sb,fa([0,0,0]),f(0),f(0.3))); q=(f*147)(); L.nm_agent_get_part_transforms(s.a,q,21); B=np.array(q).reshape(21,7).astype(float)
             for i in range(N):
                 piv=(f*3)(); jp=C.c_int32(); L.nm_agent_get_joint(s.a,i,C.byref(jp),piv,(f*4)(),(f*3)(),None); piv=np.array(piv[:]); s.sla[i]=rv(qc(B[i,3:7]),piv-B[i,:3])
                 if s.par[i]>=0: s.slp[i]=rv(qc(B[s.par[i],3:7]),piv-B[s.par[i],:3])
-            s.off=np.array(s.la)/s.view-s.sla
         v=np.zeros((N,3)); v[:]=scene['v']; w0=np.zeros((N,3)); s.setv(v,w0)
         s.push_agent(v,w0)
-        TZ=T.copy(); TZ[:,:3]=TZ[:,:3]/s.view+rv(T[:,3:7],s.off); L.nm_agent_set_zero_pose(s.a,fa(TZ),21)
+        TZ=T.copy(); o,q=s.read(T[:,:3],T[:,3:7]); TZ[:,:3]=TZ[:,:3]/s.view+o; TZ[:,3:7]=q; L.nm_agent_set_zero_pose(s.a,fa(TZ),21)
         L.nm_agent_task_shot(s.a,s.w,None,10,fa(TZ[10,:3]),fa(scene['dir']),f(scene['health']))
         s.bal=scene.get('bal',0); s.relaxed=s.bal==0; s.resyncs=0; s.last=-9; s.err=0;s.mx=0; s.armed=True; s.ef=0; s.log=[]; s.acc=0
+    def read(s,x,Q):         # what the plugin reads: how far the simulated part centres are from the real ones, and the parts' rotations
+        q=qm(Q,s.E)
+        if s.p.get('trunk'):      # the trunk's from its joints (src/frames.h)
+            at=x/s.view+rv(Q,np.array(s.la)/s.view); at[0]=x[0]/s.view; o=(f*20)()
+            if CP.cb_trunk(fa(at),o):
+                F=np.array(o[:]).reshape(5,4)
+                if not hasattr(s,'man'): s.man=qm(qc(F),Q[[0,7,8,9,10]])
+                q[[0,7,8,9,10]]=qm(F,s.man)
+        return rv(Q,np.array(s.la)/s.view)-rv(q,s.sla),q
     def st(s):
         q=s.d.qpos.reshape(N,7); v=s.d.qvel.reshape(N,6); Q=q[:,[4,5,6,3]]; return q[:,:3].copy(),Q.copy(),v[:,:3].copy(),rv(Q,v[:,3:])
     def setv(s,v,w):
         Q=s.d.qpos.reshape(N,7)[:,[4,5,6,3]]; z=s.d.qvel.reshape(N,6); z[:,:3]=v; z[:,3:]=rv(qc(Q),w)
     def push_agent(s,v,w,keep=1):
-        x,Q,_,_=s.st(); L.nm_agent_set_part_states(s.a,fa(np.concatenate([x/s.view+rv(Q,s.off),Q,v*keep/s.view+np.cross(w*keep,rv(Q,s.off)),w*keep],1)),21)
+        x,Q,_,_=s.st(); o,q=s.read(x,Q); L.nm_agent_set_part_states(s.a,fa(np.concatenate([x/s.view+o,q,v*keep/s.view+np.cross(w*keep,o),w*keep],1)),21)
     def agent(s):
         tr=(f*147)(); L.nm_agent_get_part_transforms(s.a,tr,21); T=np.array(tr).reshape(21,7).astype(float); v=np.zeros((N,3)); w=np.zeros((N,3)); a,b=(f*3)(),(f*3)()
         for i in range(N): L.nm_agent_get_part_velocity(s.a,i,a,b); v[i]=a[:]; w[i]=b[:]
@@ -105,7 +113,7 @@ class Run:
         s.n+=1; s.acc2+=dt; back=0; every=s.p.get('every',1)
         rate=s.p.get('rate')      # as observe.cpp does it: the engine steps once that much time has gathered
         if (s.acc2>=1/rate-1e-9 or s.n<=2) if rate else (s.n%every==0 or s.n<=2): L.nm_agent_step(s.a,s.w,f(s.acc2)); back=s.acc2; s.acc2=0
-        X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); k=s.view; A=fa(np.concatenate([X/k,QQ,av/k,aw],1)); o=rv(Q,s.off); B=fa(np.concatenate([x/k+o,Q,v/k+np.cross(w,o),w],1)); wr=f()
+        X,QQ,av,aw=s.agent(); x,Q,v,w=s.st(); k=s.view; A=fa(np.concatenate([X/k,QQ,av/k,aw],1)); o,q=s.read(x,Q); B=fa(np.concatenate([x/k+o,q,v/k+np.cross(w,o),w],1)); wr=f()
         cfg=s.p.get('cfg'); assert cfg is None or len(cfg)==17; CP.cb_gravity(f(9.81/k)); s.err=CP.cb_step(s.cb,fa(cfg) if cfg else None,A,B,f(dt),f(back),int(s.relaxed and not getattr(s,'busy',False)),int(s.n<=1),C.byref(wr)); s.mx=wr.value
         b=np.array(B).reshape(21,13); bw=b[:,10:13].astype(float); s.setv((b[:,7:10].astype(float)-np.cross(bw,o))*k,bw)
         if back: L.nm_agent_set_part_states(s.a,A,21)

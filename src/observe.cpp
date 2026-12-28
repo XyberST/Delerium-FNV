@@ -12,6 +12,7 @@
 #include "statics.h"
 #include "couple.h"
 #include "face.h"
+#include "frames.h"
 #include "drama.h"
 #include "weapon.h"
 #include "hitdata.h"
@@ -220,6 +221,7 @@ struct Session {
 	V3 tripDir{ 0, 0, 0 }; float runSpeed = 0, rawKick = 0;                       // where and how fast it was running; the game's kick on the part that was hit, before any limit
 	bool throes = false; int reacts = 0; float lastReact = -9;                     // struggles on the floor once it is down; the last time a bullet made the engine react
 	NmBuild* fit = nullptr; V3 anchor[21];                       // a creature's own body, made from its own bone lengths (null: the man's), and where each part's joint is in it
+	bool trunk = false; Q trunkMan[5]; mutable bool rawSet = false; mutable Q raw0[5]; mutable float drift[5] = { 0, 0, 0, 0, 0 };   // the trunk's directions are taken from its joints (frames.h); how far its bones' own axes strayed from them, degrees
 	Session() { for (int i = 0; i < 21; i++) anchor[i] = g_rig.part[i].anchor; }
 	~Session() { if (fit && g_api) g_api->nm_build_destroy(fit); }
 	Session(const Session&) = delete; Session& operator=(const Session&) = delete;
@@ -232,6 +234,7 @@ struct Session {
 };
 static std::vector<Session*> g_active; static std::map<uint32_t, DWORD> g_recent, g_recentKnock;
 
+static const char* PartName(int i);
 static bool BoneRoot(const Session& s, uint32_t node, V3& pos, Q& rq) {      // metres and rotation in the actor's root frame
 	WorldXform w; if (!NodeWorldUnhidden(node, w)) return false;                // a cut-off bone is scaled to nothing, which would fold the parts below it into one point
 	V3 d{ w.T[0] - s.rootW.T[0], w.T[1] - s.rootW.T[1], w.T[2] - s.rootW.T[2] };
@@ -239,12 +242,20 @@ static bool BoneRoot(const Session& s, uint32_t node, V3& pos, Q& rq) {      // 
 	float RR[9]; mulMTM(s.rootW.R, w.R, RR); normaliseCols(RR); rq = fromMat(RR); return true;
 }
 static bool CapturePose(const Session& s, V3* pos, Q* rq) {   // partRot = boneRot * conj(offset); partPos = joint - partRot * anchor
+	V3 at[21];
 	for (int i = 0; i < 21; i++) {
 		V3 pr, pa, pb; Q br, qa, qb;
 		if (!BoneRoot(s, s.bone[i], pr, br) || !BoneRoot(s, s.boneA[i], pa, qa) || !BoneRoot(s, s.boneB[i], pb, qb)) return false;
-		rq[i] = norm(mul(br, conj(g_rig.part[i].offset)));
-		pos[i] = (pa + pb) * 0.5f - rot(rq[i], s.anchor[i]);
+		rq[i] = norm(mul(br, conj(g_rig.part[i].offset))); at[i] = (pa + pb) * 0.5f;
 	}
+	Q f[5]; if (s.trunk && TrunkFrames(at, f)) {
+		for (int k = 0; k < 5; k++) {
+			const Q now = norm(mul(f[k], s.trunkMan[k])), raw = mul(conj(now), rq[kTrunk[k]]); if (!s.rawSet) s.raw0[k] = raw;
+			const float w = std::min(1.0f, std::fabs(mul(conj(s.raw0[k]), raw).w)); s.drift[k] = std::max(s.drift[k], 2 * std::acos(w) * 57.3f); rq[kTrunk[k]] = now;
+		}
+		s.rawSet = true;
+	}
+	for (int i = 0; i < 21; i++) pos[i] = at[i] - rot(rq[i], s.anchor[i]);
 	return true;
 }
 // A creature's own body. Its limbs are not a man's times one number (a super mutant's thigh is 1.41 times, its shin 1.11), so a scaled man never fitted and was dragged along stiffly (v0.52).
@@ -254,6 +265,16 @@ static bool CreatureFit(Session& s) {
 	for (int i = 0; i < 21; i++) {
 		if (!BoneRoot(s, s.bone[i], ja, br[i])) return false; rq[i] = norm(mul(br[i], conj(g_rig.part[i].offset)));
 		if (!BoneRoot(s, s.boneA[i], ja, t) || !BoneRoot(s, s.boneB[i], jb, t)) return false; at[i] = (ja + jb) * 0.5f;
+	}
+	{                                                                             // the trunk faces where its joints say, by the same rule as a man's
+		V3 mj[21]; Q mq[21], fm[5], fc[5]; bool ok = true; for (int i = 0; i < 21 && ok; i++) { float o[3], pp[3], qq[4]; ok = g_api->nm_build_part_joint(g_fit, i, o) >= 0 && g_api->nm_build_part_frame(g_fit, i, pp, qq) >= 0; mj[i] = { o[0], o[1], o[2] }; mq[i] = norm(Q{ qq[0], qq[1], qq[2], qq[3] }); }
+		static int said = 0; if (said++ < 3) {
+			std::string l; char b[160]; for (int i = 0; i < 21; i++) { WorldXform x; std::string pn; const uint32_t par = NodeParent(s.bone[i]); if (par) NodeName(par, pn); if (!NodeLocal(s.bone[i], x)) continue; snprintf(b, sizeof b, "%s < %s (%.1f %.1f %.1f)  ", g_rig.part[i].ref.c_str(), pn.c_str(), x.T[0], x.T[1], x.T[2]); l += b; }
+			for (size_t i = 0; i < l.size(); i += 400) Log("observe[%u]: skeleton: %s", s.id, l.substr(i, 400).c_str());
+			l.clear(); for (int i = 0; ok && i < 21; i++) { int32_t q = -1; float m, r, h; g_api->nm_build_part_info(g_fit, i, &m, &r, &h, &q); if (q < 0) continue; const V3 man = rot(conj(mq[q]), mj[i] - mj[q]), its = rot(conj(rq[q]), at[i] - at[q]); snprintf(b, sizeof b, "%s %.0f, ", PartName(i), 57.3f * std::acos(std::max(-1.0f, std::min(1.0f, dot(man, its) / std::max(1e-6f, len(man) * len(its)))))); l += b; }
+			Log("observe[%u]: joints turned next to a man's by the bones' own axes, degrees: %s", s.id, l.c_str());
+		}
+		if (ok && g_x.creatureTrunk && TrunkFrames(mj, fm) && TrunkFrames(at, fc)) { s.trunk = true; for (int k = 0; k < 5; k++) { s.trunkMan[k] = mul(conj(fm[k]), mq[kTrunk[k]]); rq[kTrunk[k]] = norm(mul(fc[k], s.trunkMan[k])); } }
 	}
 	float J[63], R[84], old[3], ratio[21]; V3 now[21], was[21]; Q rot0[21]; int32_t parent[21]; int odd = 0, worst = -1; float worstTurn = 0;
 	for (int i = 0; i < 21; i++) {
@@ -767,7 +788,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	const bool fighting = (s.balancing && !s.relaxed) || s.tlNext < s.tl.size(); const float pk = fighting ? (DramaPush(g_x.drama)) : 1.0f, soft = s.fit ? 0.77f : 1.0f;   // soft: a big body shakes less when it is pushed a little less (tools/creature_test.py)
 	CoupleCfg c; c.push = g_x.couplePush * pk * soft; c.pushAngular = g_x.couplePushAngular * pk * soft; c.back = g_x.coupleBack; c.give = g_x.coupleGive; c.calm = g_x.coupleCalm; c.lost = fighting ? 0.5f : 0.35f;
 	if (s.balancing && !s.relaxed) {                                                             // helped to stay up while it staggers; let go of over the last 0.5 s, and when it is meant to sink to its knees
-		if (!s.kneel) c.hold = g_x.holdUp * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.5f));
+		if (!s.kneel) c.hold = g_x.holdUp * (s.fit ? 0.3f : 1.0f) * std::max(0.0f, std::min(1.0f, (s.balanceFor - s.balanceT) / 0.5f));
 	}
 	c.clutch = ClutchNow(s); c.side = SideNow(s);
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
@@ -1632,6 +1653,7 @@ void ObserveReset() {
 
 static void PerfLog(const Session& s) {
 	Log("observe[%u]: summary: ended by %s after %.1f s of simulation (%u frames); kill impulse x%.2f, peak speed %.1f m/s, %d resyncs, the two bodies %.1f units apart on average (%.1f at most), %d ground refreshes, %d shots (%d of them reacted to)%s", s.id, s.endWhy ? s.endWhy : "a game state change or reload", s.simTime, s.frame, s.impScale, s.peakSpeed, s.resyncs, s.errN ? s.errSum / s.errN : 0.0, s.errTop, s.nGround, s.hits, s.reacts, s.knock ? (s.unconscious ? ", unconscious" : ", knocked down") : "");
+	if (s.rawSet) Log("observe[%u]: the trunk bones' own axes strayed from its joints by up to %.0f (pelvis), %.0f, %.0f, %.0f, %.0f (upper spine) degrees", s.id, s.drift[0], s.drift[1], s.drift[2], s.drift[3], s.drift[4]);
 	if (g_x.profile && s.costN) Log("perf[%u]: %u frames, plugin cost avg %.3f ms, max %.2f ms; start-up: Begin %.1f ms, engine %.1f ms", s.id, s.costN, s.costSum / s.costN, s.costMax, s.beginMs, s.startMs);
 }
 static void PollReloadKey() {

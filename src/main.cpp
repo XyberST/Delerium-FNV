@@ -81,7 +81,7 @@ static void ApplyIni(const std::string& ini) {
 		  if (fc.on && GetModuleHandleA("DeathFaceMorphs.dll")) { fc.on = false; Log("compat: Randomized Death Faces is loaded: it does the faces, ours are off"); }
 		  FaceSetup(fc); }
 		x.detailLog = B("General", "DetailedLog", x.detailLog);
-		x.creatureBody = B("Drive", "CreatureBody", x.creatureBody);
+		x.creatureBody = B("Drive", "CreatureBody", x.creatureBody); x.creatureTrunk = B("Drive", "CreatureTrunk", x.creatureTrunk);
 		x.creatureSize = B("Drive", "CreatureSize", x.creatureSize);
 		x.coupling = B("Drive", "Coupling", x.coupling); x.coupleCreatures = B("Drive", "CoupleCreatures", x.coupleCreatures); x.couplePush = F("Drive", "Push", x.couplePush); x.couplePushAngular = F("Drive", "PushAngular", x.couplePushAngular); x.coupleBack = F("Drive", "PullBack", x.coupleBack); x.coupleGive = F("Drive", "WallGive", x.coupleGive); x.coupleCalm = F("Drive", "CalmPush", x.coupleCalm); x.holdUp = std::min(1.5f, std::max(0.0f, F("Drive", "HoldUp", x.holdUp))); x.aimHit = B("General", "HitFromAim", x.aimHit);
 		x.driveTau = F("Drive", "Tau", x.driveTau); x.driveSoftAbove = F("Drive", "SoftAbove", x.driveSoftAbove); x.driveMaxCatchUp = F("Drive", "MaxCatchUp", x.driveMaxCatchUp);

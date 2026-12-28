@@ -11,6 +11,7 @@
 #include "ground.h"
 #include "statics.h"
 #include "couple.h"
+#include "face.h"
 #include "drama.h"
 #include "weapon.h"
 #include "hitdata.h"
@@ -995,6 +996,7 @@ static float Calm(V3* v, V3* w, const V3* p, float most) {
 }
 // Off its feet by the kick alone. Creatures' ragdolls are light: every one in the logs took 9 to 17 m/s and was knocked down by the limit meant for people, so none ever staggered.
 static bool HeavyKicked(const Session& s) { return !s.creature && g_x.heavyKick > 0 && s.rawKick > g_x.heavyKick; }
+static std::string ActorName(uint32_t actor);
 static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, float dt) {
 	const double T0 = NowMs();
 	uint32_t ls = 0xFFFF; Rd(s.actor + 0x108, &ls, 4);                    // Actor::lifeState: 1 dying, 2 dead
@@ -1239,6 +1241,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	if (crip) { g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", hitPart); g_api->nm_msg_set_float(s.agent, "amount", hitPart <= 6 ? 0.8f : 1.0f); g_api->nm_msg_send(s.agent, s.world); }
 	const double T3 = NowMs(); s.stageMs[0] = T1 - T0; s.stageMs[1] = T2 - T1; s.stageMs[2] = T3 - T2;
 	if (s.knock && g_x.knockAgony && (s.knockState != 3 || g_x.knockOutAgony)) { float lastT = 0; for (const auto& e : s.tl) lastT = std::max(lastT, e.t); s.tl.push_back({ s.tl.empty() ? 1.0f : lastT + 0.15f, A_AGONY_NEXT, 0 }); if (s.verbose) Log("observe[%u]: will keep fumbling on the floor until the game gets it up", s.id); }
+	if (!s.knock && !s.creature && !s.headGone && !isPlayer) FaceStart(s.actor, s.id, ActorName(s.actor).c_str());
 	s.last = c; s.frame = 0; s.phase = 2;
 	s.mode = (g_driveBodies && SetupDriveBodies(s)) ? 1 : 0;
 	if (!s.mode && s.hiddenMask && g_skipDismembered) { Log("observe[%u]: cut-off limb and the bodies cannot be driven, leaving the corpse to the game", s.id); return false; }
@@ -1619,6 +1622,7 @@ static void WatchTick() {
 }
 
 void ObserveReset() {
+	FaceReset();
 	g_watch.clear();
 	g_pos.clear(); g_gsDirty = true; g_dyingSince.clear(); g_deadSince.clear(); g_recentKnock.clear(); g_refusedLarge.clear();                                          // save load, new game, exit to menu: every actor pointer we hold becomes invalid
 	for (Session* s : g_active) { Free(s); delete s; }
@@ -1906,6 +1910,14 @@ static void LivingTick() {
 		i++;
 	}
 }
+static void FeedFace(const Session& s) {                          // what the face should show, from what the body is doing
+	if (s.phase != 2 || s.knock || s.creature) return; if (s.headGone) { FaceDrop(s.actor); return; }
+	FaceIn f; f.t = s.rt; f.out = s.kind == 0 && (s.woundPart == 11 || s.woundPart == 12); f.gape = s.kind == 1 || s.kind == 4 || s.kind == 5;
+	const bool up = s.balancing && !s.relaxed, script = s.tlNext < s.tl.size();
+	f.pain = up || s.rt < 0.6f ? 1.0f : script ? 0.8f : std::max(0.0f, 0.8f - s.calmT * 1.6f - std::max(0.0f, s.rt - s.balanceT - 1.0f) * 0.3f);      // fighting, writhing on the floor, or nothing left to come
+	if (s.gutPain && ClutchNow(s) > 0) { f.cramp = up ? 0.6f : 1.0f; f.pain = std::max(f.pain, 0.85f); }
+	FaceFeed(s.actor, f);
+}
 void ObserveTick() {
 	if (!g_enabled) return;
 	{ static bool done = false; if (!done) { done = true; const bool a = ProbeAddLate("HitRecord_High", 0x01087864, 477), b = ProbeAddLate("HitRecord_MiddleHigh", 0x0108904C, 477); Log("hit record hooks: %s", a && b ? "placed" : "NOT placed, hit locations are guessed"); } }
@@ -1932,11 +1944,13 @@ void ObserveTick() {
 	static unsigned gsTick = 0; if (g_gsDirty && ++gsTick % 30 == 0) { if (ApplyGameSettings()) g_gsDirty = false; }
 	g_frameMs = 0; g_driven = 0; g_startedNow = false; g_buildLeft = g_x.buildMs; for (Session* a : g_active) if (a->mode == 1 && !a->dbodies.empty()) g_driven++;
 	for (size_t i = 0; i < g_active.size();) {
-		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); g_buildSpent = 0; const bool keep = Step(*g_active[i]); const double c = NowMs() - s0;
+		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); g_buildSpent = 0; const bool keep = Step(*g_active[i]); if (keep) FeedFace(*g_active[i]); const double c = NowMs() - s0;
 		if (!starting) g_frameMs += c - g_buildSpent; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;
 		if (keep) { i++; continue; }
 		PerfLog(*g_active[i]); WatchAdd(*g_active[i]); Free(g_active[i]); delete g_active[i]; g_active.erase(g_active.begin() + i);
 	}
+	{ static double prev = 0; const double n0 = NowMs(), wall = prev > 0 ? std::min(0.05, (n0 - prev) / 1000.0) : 0.016; prev = n0;       // the faces go on for a moment after the bodies are let go of
+	  if (FaceCount()) { static double sum = 0, top = 0; static unsigned n = 0; static int said = 0; FaceTick(GameDt((float)wall)); const double c = NowMs() - n0; sum += c; top = std::max(top, c); if (++n == 1200 && said++ < 10) { Log("perf: faces cost the plugin %.3f ms a frame on average, %.2f ms at most (what the game takes to redraw them is not in this)", sum / n, top); n = 0; sum = top = 0; } } }
 	if (g_x.frameBudgetMs > 0) {                                                                   // over budget: step slower, back up when there is room again
 		if (g_active.empty()) g_lodScale = 1.0f;
 		static double avg = 0; avg += (g_frameMs - avg) * 0.1;

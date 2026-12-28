@@ -8,6 +8,7 @@
 #include "script.h"
 #include "drama.h"
 #include "observe.h"
+#include "face.h"
 #include <windows.h>
 #include <shlobj.h>
 #include <cstdio>
@@ -76,6 +77,9 @@ static void ApplyIni(const std::string& ini) {
 		auto B = [&](const char* sec, const char* key, bool d) { return GetPrivateProfileIntA(sec, key, d ? 1 : 0, ini.c_str()) != 0; };
 		x.drama = F("Reactions", "Strength", x.drama); x.headlessSeconds = F("Reactions", "HeadlessSeconds", x.headlessSeconds); x.headlessChance = F("Reactions", "HeadlessChance", x.headlessChance); x.throesChance = F("Reactions", "ThroesChance", x.throesChance); x.throesSeconds = F("Reactions", "ThroesSeconds", x.throesSeconds); x.shotEach = B("Shooting", "EachBullet", x.shotEach); x.stumbleSpeed = F("General", "StumbleSpeed", x.stumbleSpeed); x.smallScale = F("Actors", "SmallScale", x.smallScale);
 		if (g_engine.nm_set_task_param) { DramaParam p[16]; const int n = DramaParams(x.drama, p); for (int i = 0; i < n; i++) g_engine.nm_set_task_param("NMShot_Standing", "*", p[i].name, p[i].value); }   // before [EngineParams], which has the last word
+		{ FaceCfg fc; fc.on = B("Face", "DeathFaces", fc.on); fc.strength = F("Face", "Strength", fc.strength); fc.rate = F("Face", "UpdatesPerSecond", fc.rate); fc.closed = F("Face", "EyesClosedChance", fc.closed);
+		  if (fc.on && GetModuleHandleA("DeathFaceMorphs.dll")) { fc.on = false; Log("compat: Randomized Death Faces is loaded: it does the faces, ours are off"); }
+		  FaceSetup(fc); }
 		x.detailLog = B("General", "DetailedLog", x.detailLog);
 		x.creatureBody = B("Drive", "CreatureBody", x.creatureBody);
 		x.creatureSize = B("Drive", "CreatureSize", x.creatureSize);

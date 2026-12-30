@@ -34,12 +34,12 @@ void ObserveSetBalanceMore(float fallSeconds, int steps, float velocityScale, bo
 // The multipliers scale how long a body hit there keeps fighting (0 = collapses at once).
 void ObserveSetHitLocation(bool on, float minKick, float head, float torso, float pelvis, float leg, float arm);
 
-// Everything below is read from DeliriumFNV.ini and can be changed live (ReloadKey).
+// Everything below is read from the settings (settings.h) and can be changed live (the in-game menu, or ReloadKey).
 struct ExtraCfg {
 	// drive: how the game's own bodies are pulled toward Delirium's pose
 	float drama = 1.5f; float headlessSeconds = 0.8f, headlessChance = 0.6f, throesChance = 0.65f, throesSeconds = 2.5f; bool shotEach = true; float smallScale = 0.75f, stumbleSpeed = 1.8f;   // strength of the death reactions; a headless body stays up for a moment; struggling on the floor; every further bullet makes the engine react; creatures smaller than this are left to the game
 	bool detailLog = false, creatureSize = true, creatureBody = true, creatureTrunk = true;
-	bool makeWay = true; bool coupling = true; bool coupleCreatures = false; float couplePush = 18.0f, couplePushAngular = 60.0f, coupleBack = 0.12f, coupleGive = 0.1f, coupleCalm = 0.2f, holdUp = 0.6f; bool aimHit = true;   // one body: the game's ragdoll is pushed, never overwritten (see couple.h); false = the old drive
+	bool enabled = true; bool makeWay = true; bool coupling = true; bool coupleCreatures = false; float couplePush = 18.0f, couplePushAngular = 60.0f, coupleBack = 0.12f, coupleGive = 0.1f, coupleCalm = 0.2f, holdUp = 0.6f; bool aimHit = true;   // one body: the game's ragdoll is pushed, never overwritten (see couple.h); false = the old drive
 	float driveTau = 0.06f;              // time constant of the pull, seconds (bigger = softer)
 	float driveSoftAbove = 60.0f;        // mean distance (game units) above which the pull is softened
 	float driveMaxCatchUp = 50.0f;       // never ask a body to close more than this many units at once

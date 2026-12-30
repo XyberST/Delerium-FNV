@@ -59,11 +59,16 @@ DeliriumFNV is an NVSE plugin that gives Fallout: New Vegas Euphoria-style activ
   - `probe.cpp`: hooks.
   - `drama.h`: reaction strength.
   - `weapon.h`: how hard the killing weapon hits (1 and up = heavy hit).
-- `data/DeliriumFNV.ini` holds every setting, with comments.
+- Settings, first one that has a value wins (`src/settings.h`): `Data\Config\DeliriumFNV.ini` (the player's, made at the first start, changed by the in-game menu), `data/DeliriumFNV_advanced.ini` (everything not in the menu), the menu's defaults.
+  - `tools/make_mcm.py` is the one list of the menu's settings. After changing it, run it: it writes `data_mcm/DeliriumFNV.json` (the MCM Extender menu, installed in `Data/MCM`) and `src/settings.inc`. Do not put a menu setting in the advanced ini too.
+  - Test: `tools/settings_test.cpp`.
 
 ## State and findings
 - Working: deaths with stumble, heavy hit, trip, knees, wall grab, crawl and throes; headless deaths (a 0.25 s jerk, then limp); bullet speed and spin caps; the runaway guard (>40 m/s game body, or the sim >30 m/s or rising >8 m/s); the corpse guard (no re-death more than 2 s after death); a 4 ms averaged frame budget; player death; the living flinch.
 - v0.41: creatures use the older direct drive (`[Drive] CoupleCreatures=0`), because coupling launched ghouls and super mutants and spread their arms. The user says they looked fine before v0.29. This has not been confirmed in game yet.
+- v0.57 (not confirmed in game yet). In-game menu through MCM Extender (JSON only, no esp) and a small ini in `Data\Config`; the user asked for both "like modern mods". The format was read from the source of Stentorious/MCMExtender (v1.63) and its wiki.
+  - `SettingsChanged` looks at the file's time and size twice a second and applies a change once it has settled, so no NVSE event is needed. `Enabled` works live, except that a game started with it off needs a restart.
+  - The user's v0.56 log: no errors, 120 fps with a ragdoll running, plugin 0.1 to 0.5 ms a frame; `MakeWay` acted on two bodies (84 and 105 frames), both ended normally. A satchel charge at 3x explosion force threw a bystander 58 m; the runaway guard stopped one body whose legs were blown off (209.8 m/s).
 - v0.56 (not confirmed in game yet). The user asked that active ragdolls no longer pass through NPCs and the player, cheaply, and with the ragdoll last in priority: the living always push it, it never blocks them.
   - `MakeWay` (couple.cpp, after `Couple`; also on the old drive through `PainOldDrive`): each living character within 3 m is an upright cylinder (a man 28 cm by 1.8 m, creatures from their base form's bounds at +0x24), and body parts inside it are given speed out of it. Nothing is written to the living. A part that does not give way (a wall behind it) is pressed less after 0.4 s, so the living walk through a pinned body.
   - `PassersTick` / `PassersFor` (observe.cpp): the game's actor list is read 5 times a second and only while a ragdoll runs; positions of those near one every frame. `[Drive] MakeWay=0` turns it off. Only while the session runs: a corpse at rest is the game's own again. Log line: "made way for living characters on N frames".

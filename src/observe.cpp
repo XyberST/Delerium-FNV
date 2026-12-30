@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "observe.h"
+#include "settings.h"
 #include "actor.h"
 #include "rig.h"
 #include "mathx.h"
@@ -502,6 +503,7 @@ static float BodyRatio(uint32_t actor) {
 }
 static bool CripFor(uint32_t actor, int& part, V3& dirW);
 static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool needDyn = false) {
+	if (!g_x.enabled) return;
 	const double b0 = NowMs();
 	DWORD now = GetTickCount();
 	for (Session* a : g_active) if (a->actor == actor) return;
@@ -1709,6 +1711,7 @@ static void PerfLog(const Session& s) {
 }
 static void PollReloadKey() {
 	static bool wasDown = false;
+	{ static unsigned n = 0; if (++n % 30 == 0 && g_reloadFn && SettingsChanged()) { g_reloadFn(); return; } }     // saved by the in-game menu or by hand
 	if (!g_reloadVk || !g_reloadFn) return;
 	DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
 	const bool down = pid == GetCurrentProcessId() && (GetAsyncKeyState(g_reloadVk) & 0x8000) != 0;   // only while the game is the front window

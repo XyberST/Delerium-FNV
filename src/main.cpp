@@ -6,6 +6,7 @@
 #include "engine.h"
 #include "ingame.h"
 #include "script.h"
+#include "settings.h"
 #include "drama.h"
 #include "observe.h"
 #include "face.h"
@@ -49,32 +50,32 @@ static std::string g_iniPath;
 static void ReloadSettings();
 static std::string InPluginDir(const char* n) { std::string s = n; if (s.size() > 1 && (s[1] == ':' || s[0] == '\\')) return s; return g_pluginDir + "\\" + s; }
 static void ApplyIni(const std::string& ini) {
-	{ char fn[260], ym[260]; GetPrivateProfileStringA("Scripts", "File", "DeliriumFNV_reactions.txt", fn, sizeof fn, ini.c_str()); GetPrivateProfileStringA("Scripts", "Ymt", "physicstasks.ymt", ym, sizeof ym, ini.c_str());
-	  if (GetPrivateProfileIntA("Scripts", "Enabled", 1, ini.c_str())) ScriptLoad(InPluginDir(fn), InPluginDir(ym)); else ScriptClear(); }
-	ObserveSetDrive(GetPrivateProfileIntA("General", "Drive", 1, ini.c_str()) != 0);
-	ObserveSetRequireDead(GetPrivateProfileIntA("General", "RequireDead", 1, ini.c_str()) != 0);
-	char b[32]; GetPrivateProfileStringA("General", "SimSeconds", "10", b, sizeof b, ini.c_str()); float sim = (float)atof(b);
-	GetPrivateProfileStringA("General", "HoldSeconds", "300", b, sizeof b, ini.c_str());
-	ObserveSetLimits(GetPrivateProfileIntA("General", "MaxActors", 4, ini.c_str()), sim, (float)atof(b));
-	{ char rs[32]; GetPrivateProfileStringA("General", "RestSpeed", "1.5", rs, sizeof rs, ini.c_str()); ObserveSetRelease(GetPrivateProfileIntA("General", "ReleaseAtRest", 1, ini.c_str()) != 0, (float)atof(rs), (unsigned)GetPrivateProfileIntA("General", "RestFrames", 30, ini.c_str())); }
-	{ char g[32], v[32], ag[32]; GetPrivateProfileStringA("General", "DriveAngularGain", "0.4", ag, sizeof ag, ini.c_str()); GetPrivateProfileStringA("General", "DriveGain", "1.0", g, sizeof g, ini.c_str()); GetPrivateProfileStringA("General", "DriveMaxSpeed", "8", v, sizeof v, ini.c_str()); ObserveSetDriveBodies(GetPrivateProfileIntA("General", "DriveGameBodies", 1, ini.c_str()) != 0, (float)atof(g), (float)atof(v), (float)atof(ag)); }
-	{ char bh[32], bs[32], bm[32]; GetPrivateProfileStringA("General", "BalanceHealth", "120", bh, sizeof bh, ini.c_str()); GetPrivateProfileStringA("General", "BalanceSeconds", "2.5", bs, sizeof bs, ini.c_str()); GetPrivateProfileStringA("General", "BalanceMaxSpeed", "6", bm, sizeof bm, ini.c_str());
-	  { char bf[32], bv[32]; GetPrivateProfileStringA("General", "BalanceFallSeconds", "0.6", bf, sizeof bf, ini.c_str()); GetPrivateProfileStringA("General", "BalanceVelocityScale", "0.5", bv, sizeof bv, ini.c_str()); ObserveSetBalanceMore((float)atof(bf), GetPrivateProfileIntA("General", "BalanceSteps", 12, ini.c_str()), (float)atof(bv), GetPrivateProfileIntA("General", "BalancePush", 1, ini.c_str()) != 0); }
-	  ObserveSetBalance(GetPrivateProfileIntA("General", "BalanceWhenDying", 1, ini.c_str()) != 0, (float)atof(bh), (float)atof(bs), (float)atof(bm), GetPrivateProfileIntA("General", "DismemberedGetDelirium", 1, ini.c_str()) != 0); }
+	{ char fn[260], ym[260]; IniStr("Scripts", "File", "DeliriumFNV_reactions.txt", fn, sizeof fn); IniStr("Scripts", "Ymt", "physicstasks.ymt", ym, sizeof ym);
+	  if (IniInt("Scripts", "Enabled", 1)) ScriptLoad(InPluginDir(fn), InPluginDir(ym)); else ScriptClear(); }
+	ObserveSetDrive(IniInt("General", "Drive", 1) != 0);
+	ObserveSetRequireDead(IniInt("General", "RequireDead", 1) != 0);
+	char b[32]; IniStr("General", "SimSeconds", "10", b, sizeof b); float sim = (float)atof(b);
+	IniStr("General", "HoldSeconds", "300", b, sizeof b);
+	ObserveSetLimits(IniInt("General", "MaxActors", 4), sim, (float)atof(b));
+	{ char rs[32]; IniStr("General", "RestSpeed", "1.5", rs, sizeof rs); ObserveSetRelease(IniInt("General", "ReleaseAtRest", 1) != 0, (float)atof(rs), (unsigned)IniInt("General", "RestFrames", 30)); }
+	{ char g[32], v[32], ag[32]; IniStr("General", "DriveAngularGain", "0.4", ag, sizeof ag); IniStr("General", "DriveGain", "1.0", g, sizeof g); IniStr("General", "DriveMaxSpeed", "8", v, sizeof v); ObserveSetDriveBodies(IniInt("General", "DriveGameBodies", 1) != 0, (float)atof(g), (float)atof(v), (float)atof(ag)); }
+	{ char bh[32], bs[32], bm[32]; IniStr("General", "BalanceHealth", "120", bh, sizeof bh); IniStr("General", "BalanceSeconds", "2.5", bs, sizeof bs); IniStr("General", "BalanceMaxSpeed", "6", bm, sizeof bm);
+	  { char bf[32], bv[32]; IniStr("General", "BalanceFallSeconds", "0.6", bf, sizeof bf); IniStr("General", "BalanceVelocityScale", "0.5", bv, sizeof bv); ObserveSetBalanceMore((float)atof(bf), IniInt("General", "BalanceSteps", 12), (float)atof(bv), IniInt("General", "BalancePush", 1) != 0); }
+	  ObserveSetBalance(IniInt("General", "BalanceWhenDying", 1) != 0, (float)atof(bh), (float)atof(bs), (float)atof(bm), IniInt("General", "DismemberedGetDelirium", 1) != 0); }
 	{ char k[6][32]; const char* nm[6] = { "HitMinKick", "HeadHitBalance", "TorsoHitBalance", "PelvisHitBalance", "LegHitBalance", "ArmHitBalance" }; const char* df[6] = { "1.0", "0.0", "1.0", "0.8", "0.4", "1.3" };
-	  for (int j = 0; j < 6; j++) GetPrivateProfileStringA("General", nm[j], df[j], k[j], sizeof k[j], ini.c_str());
-	  ObserveSetHitLocation(GetPrivateProfileIntA("General", "HitLocationAware", 1, ini.c_str()) != 0, (float)atof(k[0]), (float)atof(k[1]), (float)atof(k[2]), (float)atof(k[3]), (float)atof(k[4]), (float)atof(k[5])); }
-	ObserveSetBodies(GetPrivateProfileIntA("General", "KeyframeGameBodies", 1, ini.c_str()) != 0, GetPrivateProfileIntA("General", "SkipDismembered", 1, ini.c_str()) != 0);
-	{ char v[32], hp[32]; GetPrivateProfileStringA("General", "VelocityScale", "1.0", v, sizeof v, ini.c_str()); GetPrivateProfileStringA("General", "ShotHealth", "1.0", hp, sizeof hp, ini.c_str()); ObserveSetTuning((float)atof(v), (float)atof(hp)); }
-	{ char f[32]; GetPrivateProfileStringA("World", "GroundFilter", "auto", f, sizeof f, ini.c_str()); char c[32]; GetPrivateProfileStringA("World", "GroundCell", "0.35", c, sizeof c, ini.c_str());
-	  ObserveSetWorld(GetPrivateProfileIntA("World", "Collision", 1, ini.c_str()) != 0, GetPrivateProfileIntA("World", "Calibrate", 0, ini.c_str()) != 0, (uint32_t)strtoul(f, nullptr, 0), (float)atof(c), GetPrivateProfileIntA("World", "GroundHalf", 10, ini.c_str())); }
+	  for (int j = 0; j < 6; j++) IniStr("General", nm[j], df[j], k[j], sizeof k[j]);
+	  ObserveSetHitLocation(IniInt("General", "HitLocationAware", 1) != 0, (float)atof(k[0]), (float)atof(k[1]), (float)atof(k[2]), (float)atof(k[3]), (float)atof(k[4]), (float)atof(k[5])); }
+	ObserveSetBodies(IniInt("General", "KeyframeGameBodies", 1) != 0, IniInt("General", "SkipDismembered", 1) != 0);
+	{ char v[32], hp[32]; IniStr("General", "VelocityScale", "1.0", v, sizeof v); IniStr("General", "ShotHealth", "1.0", hp, sizeof hp); ObserveSetTuning((float)atof(v), (float)atof(hp)); }
+	{ char f[32]; IniStr("World", "GroundFilter", "auto", f, sizeof f); char c[32]; IniStr("World", "GroundCell", "0.35", c, sizeof c);
+	  ObserveSetWorld(IniInt("World", "Collision", 1) != 0, IniInt("World", "Calibrate", 0) != 0, (uint32_t)strtoul(f, nullptr, 0), (float)atof(c), IniInt("World", "GroundHalf", 10)); }
 
 	// ---- everything else: drive tuning, timing, performance, reactions
 	{
 		ExtraCfg x;
-		auto F = [&](const char* sec, const char* key, float d) { char def[32], v[32]; snprintf(def, sizeof def, "%g", d); GetPrivateProfileStringA(sec, key, def, v, sizeof v, ini.c_str()); return (float)atof(v); };
-		auto I = [&](const char* sec, const char* key, int d) { return (int)GetPrivateProfileIntA(sec, key, d, ini.c_str()); };
-		auto B = [&](const char* sec, const char* key, bool d) { return GetPrivateProfileIntA(sec, key, d ? 1 : 0, ini.c_str()) != 0; };
+		auto F = [&](const char* sec, const char* key, float d) { char def[32], v[32]; snprintf(def, sizeof def, "%g", d); IniStr(sec, key, def, v, sizeof v); return (float)atof(v); };
+		auto I = [&](const char* sec, const char* key, int d) { return (int)IniInt(sec, key, d); };
+		auto B = [&](const char* sec, const char* key, bool d) { return IniInt(sec, key, d ? 1 : 0) != 0; };
 		x.drama = F("Reactions", "Strength", x.drama); x.headlessSeconds = F("Reactions", "HeadlessSeconds", x.headlessSeconds); x.headlessChance = F("Reactions", "HeadlessChance", x.headlessChance); x.throesChance = F("Reactions", "ThroesChance", x.throesChance); x.throesSeconds = F("Reactions", "ThroesSeconds", x.throesSeconds); x.shotEach = B("Shooting", "EachBullet", x.shotEach); x.stumbleSpeed = F("General", "StumbleSpeed", x.stumbleSpeed); x.smallScale = F("Actors", "SmallScale", x.smallScale);
 		if (g_engine.nm_set_task_param) { DramaParam p[16]; const int n = DramaParams(x.drama, p); for (int i = 0; i < n; i++) g_engine.nm_set_task_param("NMShot_Standing", "*", p[i].name, p[i].value); }   // before [EngineParams], which has the last word
 		{ FaceCfg fc; fc.on = B("Face", "DeathFaces", fc.on); fc.strength = F("Face", "Strength", fc.strength); fc.rate = F("Face", "UpdatesPerSecond", fc.rate); fc.closed = F("Face", "EyesClosedChance", fc.closed);
@@ -90,9 +91,9 @@ static void ApplyIni(const std::string& ini) {
 		x.simRate = F("Performance", "SimRate", x.simRate); x.buildMs = F("Performance", "BuildMs", x.buildMs); x.maxDistance = F("Performance", "MaxDistance", x.maxDistance); x.minFps = F("Performance", "MinFps", x.minFps); x.profile = B("Performance", "Profile", x.profile);
 		x.burn = B("Reactions", "Burn", x.burn); x.burnByDamageTicks = B("Reactions", "BurnByDamageTicks", x.burnByDamageTicks); x.dotTicks = I("Reactions", "DamageTicks", x.dotTicks); x.dotWindow = F("Reactions", "DamageWindow", x.dotWindow);
 		x.burnBalanceSeconds = F("Reactions", "BurnBalanceSeconds", x.burnBalanceSeconds); x.burnFlailSeconds = F("Reactions", "BurnFlailSeconds", x.burnFlailSeconds);
-		{ char kw[96]; GetPrivateProfileStringA("Reactions", "BurnKeywords", "", kw, sizeof kw, ini.c_str()); strcpy_s(x.burnKeywords, sizeof x.burnKeywords, kw); }
+		{ char kw[96]; IniStr("Reactions", "BurnKeywords", "", kw, sizeof kw); strcpy_s(x.burnKeywords, sizeof x.burnKeywords, kw); }
 		x.shock = B("Reactions", "Shock", x.shock); x.shockBalanceSeconds = F("Reactions", "ShockBalanceSeconds", x.shockBalanceSeconds); x.shockSeconds = F("Reactions", "ShockSeconds", x.shockSeconds);
-		{ char kw[96]; GetPrivateProfileStringA("Reactions", "ShockKeywords", "", kw, sizeof kw, ini.c_str()); strcpy_s(x.shockKeywords, sizeof x.shockKeywords, kw); }
+		{ char kw[96]; IniStr("Reactions", "ShockKeywords", "", kw, sizeof kw); strcpy_s(x.shockKeywords, sizeof x.shockKeywords, kw); }
 		x.dumpNodes = B("Reactions", "DumpNodes", x.dumpNodes);
 		x.explosion = B("Reactions", "Explosion", x.explosion); x.explosionSeconds = F("Reactions", "ExplosionSeconds", x.explosionSeconds);
 		x.explosionRollChance = F("Reactions", "ExplosionRollChance", x.explosionRollChance); x.explosionWritheChance = F("Reactions", "ExplosionWritheChance", x.explosionWritheChance);
@@ -111,13 +112,15 @@ static void ApplyIni(const std::string& ini) {
 		x.drown = B("Reactions", "Drown", x.drown); x.drownDepth = F("Reactions", "DrownDepth", x.drownDepth); x.drownSeconds = F("Reactions", "DrownSeconds", x.drownSeconds); x.drownBuoyancy = F("Reactions", "DrownBuoyancy", x.drownBuoyancy); x.drownDrag = F("Reactions", "DrownDrag", x.drownDrag);
 		x.shotReact = B("Shooting", "ShotReact", x.shotReact); x.shotRapidWindow = F("Shooting", "RapidWindow", x.shotRapidWindow); x.shotExtend = F("Shooting", "Extend", x.shotExtend); x.shotMaxExtend = F("Shooting", "MaxExtend", x.shotMaxExtend); x.shotShorten = F("Shooting", "Shorten", x.shotShorten); x.shotPush = F("Shooting", "Push", x.shotPush);
 		x.tapImpulses = B("Shooting", "TapImpulses", x.tapImpulses); x.tapFeed = F("Shooting", "TapFeed", x.tapFeed); x.tapMin = F("Shooting", "TapMinImpulse", x.tapMin);
-		{ char w[160]; GetPrivateProfileStringA("Reactions", "FireWeapons", "", w, sizeof w, ini.c_str()); strcpy_s(x.fireWeapons, sizeof x.fireWeapons, w); GetPrivateProfileStringA("Reactions", "ShockWeapons", "", w, sizeof w, ini.c_str()); strcpy_s(x.shockWeapons, sizeof x.shockWeapons, w); } x.unconsciousAgonySeconds = F("Reactions", "UnconsciousAgonySeconds", x.unconsciousAgonySeconds); x.stagger = B("Reactions", "Stagger", x.stagger); x.woundAgony = B("Reactions", "WoundAgony", x.woundAgony);
+		{ char w[160]; IniStr("Reactions", "FireWeapons", "", w, sizeof w); strcpy_s(x.fireWeapons, sizeof x.fireWeapons, w); IniStr("Reactions", "ShockWeapons", "", w, sizeof w); strcpy_s(x.shockWeapons, sizeof x.shockWeapons, w); } x.unconsciousAgonySeconds = F("Reactions", "UnconsciousAgonySeconds", x.unconsciousAgonySeconds); x.stagger = B("Reactions", "Stagger", x.stagger); x.woundAgony = B("Reactions", "WoundAgony", x.woundAgony);
 		x.lod = B("Performance", "Lod", x.lod); x.lodNear = F("Performance", "LodNear", x.lodNear); x.lodMid = F("Performance", "LodMid", x.lodMid); x.lodRateMid = F("Performance", "LodRateMid", x.lodRateMid); x.lodRateFar = F("Performance", "LodRateFar", x.lodRateFar); x.frameBudgetMs = F("Performance", "FrameBudgetMs", x.frameBudgetMs); x.floorHalfMesh = F("Performance", "FloorHalfMesh", x.floorHalfMesh); x.floorHalfFlat = F("Performance", "FloorHalfFlat", x.floorHalfFlat); x.knockAgony = B("Reactions", "KnockAgony", x.knockAgony); x.knockOutAgony = B("Reactions", "KnockOutAgony", x.knockOutAgony); x.knockAgonySeconds = F("Reactions", "KnockAgonySeconds", x.knockAgonySeconds); x.knockAgonyPause = F("Reactions", "KnockAgonyPause", x.knockAgonyPause); x.playerFallback = B("Reactions", "PlayerFallback", x.playerFallback);
 		x.gutCurl = B("Reactions", "GutCurl", x.gutCurl); x.gutCurlChance = F("Reactions", "GutCurlChance", x.gutCurlChance); x.gutCurlSeconds = F("Reactions", "GutCurlSeconds", x.gutCurlSeconds);
 		x.fall = B("Reactions", "Fall", x.fall); x.fallMinHeight = F("Reactions", "FallMinHeight", x.fallMinHeight); x.fallCatchChance = F("Reactions", "FallCatchChance", x.fallCatchChance);
 		x.flailStiffness = F("Reactions", "FlailStiffness", x.flailStiffness); x.flailAmplitude = F("Reactions", "FlailAmplitude", x.flailAmplitude); x.flailPeriod = F("Reactions", "FlailPeriod", x.flailPeriod);
+		x.enabled = IniInt("General", "Enabled", 1) != 0;
+		if (!x.enabled) { x.flinch = x.crippleStagger = x.playerDeathCam = false; x.explosionForce = x.explosionForceAngular = x.projectileForce = x.bodyBuoyancy = x.limbBuoyancy = x.grabStrength = 1.0f; }   // switched off in the menu: the game as it was
 		ObserveSetExtra(x);
-		{ char rk[16]; GetPrivateProfileStringA("General", "ReloadKey", "0x79", rk, sizeof rk, ini.c_str()); ObserveSetReloadHook(&ReloadSettings, (int)strtoul(rk, nullptr, 0)); }      // F10 by default (0x79), 0 = off
+		{ char rk[16]; IniStr("General", "ReloadKey", "0x79", rk, sizeof rk); ObserveSetReloadHook(&ReloadSettings, (int)strtoul(rk, nullptr, 0)); }      // F10 by default (0x79), 0 = off
 	}
 	// ---- [EngineParams]: any engine task parameter, as Task.parameter=value (for example NMShot_Standing.shotBodyStiffness=14)
 	{
@@ -131,7 +134,7 @@ static void ApplyIni(const std::string& ini) {
 		if (applied) Log("EngineParams: %d engine parameters applied", applied);
 	}
 }
-static void ReloadSettings() { if (g_iniPath.empty()) return; ApplyIni(g_iniPath); Log("settings reloaded from %s", g_iniPath.c_str()); IngameNotify("DeliriumFNV: settings reloaded"); }
+static void ReloadSettings() { if (g_iniPath.empty()) return; SettingsRead(); ApplyIni(g_iniPath); IngameNotify("DeliriumFNV: settings applied"); }
 
 extern "C" {
 __declspec(dllexport) bool NVSEPlugin_Query(const NVSEInterface* nvse, PluginInfo* info) {
@@ -145,13 +148,15 @@ __declspec(dllexport) bool NVSEPlugin_Load(const NVSEInterface* nvse) {
 	Log("DeliriumFNV " DFNV_VERSION " loading; runtime %08X, nvse %08X; plugin dir %s; log dir %s", nvse->runtimeVersion, nvse->nvseVersion, g_pluginDir.c_str(), g_logDir.c_str());
 	IngameInit(const_cast<NVSEInterface*>(nvse));
 	g_console = (NVSEConsoleInterface*)nvse->QueryInterface(kInterface_Console); Log("console interface %s (version %u)", g_console ? "found" : "missing", g_console ? g_console->version : 0);
-	std::string ini = g_pluginDir + "\\DeliriumFNV.ini";
-	if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) ini = g_root + "\\DeliriumFNV.ini";   // also accept the ini beside the dll
-	if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) { Log("DeliriumFNV.ini not found, plugin disabled"); return true; }
-	if (!GetPrivateProfileIntA("General", "Enabled", 1, ini.c_str())) { Log("disabled in the ini"); return true; }
+	const std::string ini = g_pluginDir + "\\DeliriumFNV_advanced.ini", old = g_pluginDir + "\\DeliriumFNV.ini";
+	if (GetFileAttributesA(ini.c_str()) == INVALID_FILE_ATTRIBUTES) { Log("DeliriumFNV_advanced.ini not found, plugin disabled: the mod was not unpacked completely"); return true; }
+	std::string config = g_root; for (int i = 0; i < 2; i++) { const size_t e = config.find_last_of("\\/"); if (e != std::string::npos) config.erase(e); }     // Data\NVSE\Plugins -> Data
+	config += "\\Config"; CreateDirectoryA(config.c_str(), nullptr);
+	SettingsInit(config + "\\DeliriumFNV.ini", ini, old);
+	if (!IniInt("General", "Enabled", 1)) { Log("switched off in the settings; it needs a restart to come back on"); return true; }
 
 	bool engineOk = EngineLoad(g_engine, g_pluginDir) && EngineBuildFit(g_engine, g_pluginDir);
-	if (engineOk && GetPrivateProfileIntA("General", "SmokeTest", 0, ini.c_str())) EngineSmokeTest(g_engine, g_pluginDir);
+	if (engineOk && IniInt("General", "SmokeTest", 0)) EngineSmokeTest(g_engine, g_pluginDir);
 	if (!engineOk) { IngameNotify("DeliriumFNV: engine failed to load, see the log"); return true; }
 
 	g_iniPath = ini; ApplyIni(ini);

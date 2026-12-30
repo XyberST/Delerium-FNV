@@ -46,6 +46,8 @@ jobs:
           New-Item -ItemType Directory -Force stage/Data/NVSE/Plugins/DeliriumFNV | Out-Null
           Copy-Item build/Release/DeliriumFNV.dll stage/Data/NVSE/Plugins/
           Copy-Item data/* stage/Data/NVSE/Plugins/DeliriumFNV/
+          New-Item -ItemType Directory -Force stage/Data/MCM | Out-Null
+          Copy-Item data_mcm/DeliriumFNV.json stage/Data/MCM/
           Copy-Item engine/target/i686-pc-windows-msvc/release/delirium_physics.dll stage/Data/NVSE/Plugins/DeliriumFNV/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02      # v4
         with:

@@ -762,10 +762,59 @@ static void Relocate(Session& s, float* st) {
 }
 static float ClutchNow(const Session& s) { return s.gutPain && s.rt > 0.15f && (s.painTo < 0 || s.rt < s.painTo) ? 1.0f : 0.0f; }
 static float SideNow(const Session& s) { return s.gutPain && s.painFrom >= 0 && s.rt > s.painFrom && s.rt < s.painTo ? 1.0f : 0.0f; }
+// [Drive] MakeWay=1. The living characters near an active ragdoll, as upright cylinders the body has to get out of (MakeWay, couple.cpp). Only read, never touched: nothing a ragdoll does reaches them.
+// The game's list is gone through five times a second and only while a ragdoll runs; the few within reach are looked at every frame.
+struct Passer { uint32_t a = 0; float radius = 0, height = 0; V3 at{ 0, 0, 0 }, v{ 0, 0, 0 }; bool seen = false, there = false; };   // game units, seconds
+static std::vector<Passer> g_passers; static float g_passScan = 0;
+static int ProcessActors(uint32_t* out, int cap);
+static float GameDt(float wall);
+static bool Upright(uint32_t a) {                                // alive and on its feet: not dead, unconscious, knocked down or one of our own
+	uint32_t vt = 0, ls = 1, pr = 0, fl = 0; uint8_t ks = 0; if (!Rd(a, &vt, 4) || (vt != 0x1086A6C && vt != 0x10870AC && vt != 0x108AA3C) || !Rd(a + 0x108, &ls, 4) || ls != 0 || !Rd(a + 8, &fl, 4) || (fl & 0x820)) return false;
+	if (Rd(a + 0x68, &pr, 4) && pr >= 0x10000 && Rd(pr + 0x13C, &ks, 1) && (ks == 1 || ks == 3)) return false;
+	for (Session* s : g_active) if (s->actor == a) return false;
+	return true;
+}
+static bool PasserSize(uint32_t a, Passer& p) {
+	uint32_t base = 0, bvt = 0; uint8_t type = 0; float scale = 1; int16_t b[6] = {}; if (!Rd(a + 0x20, &base, 4) || !base || !Rd(base, &bvt, 4) || !Rd(base + 4, &type, 1)) return false;
+	if (!Rd(a + 0x3C, &scale, 4) || !(scale > 0.05f && scale < 10.0f)) scale = 1;
+	p.radius = 20.0f; p.height = 125.0f;                             // a man: 28 cm, 1.8 m
+	if (type == 0x2B && Rd(base + 0x24, b, 12)) { const float w = (float)std::min(b[3] - b[0], b[4] - b[1]) * 0.5f, h = (float)(b[5] - b[2]); if (w >= 6 && w < 150 && h >= 10 && h < 500) { p.radius = std::min(55.0f, w * 0.7f); p.height = h; } }   // a creature: its own bounds, if it has any
+	p.radius *= scale; p.height *= scale; return p.height > 25.0f;   // rats and roaches do not move a man
+}
+static void PassersTick(float dt) {
+	bool any = false; for (Session* s : g_active) if (s->phase == 2 && s->mode == 1) any = true;
+	if (!any || !g_x.makeWay) { g_passers.clear(); g_passScan = 0; return; }
+	if ((g_passScan -= dt) <= 0) {
+		g_passScan = 0.2f; uint32_t list[257]; int n = ProcessActors(list, 256); uint32_t pl = 0; if (Rd(0x011DEA3C, &pl, 4) && pl) list[n++] = pl;
+		for (Passer& p : g_passers) p.there = false;
+		for (int i = 0; i < n; i++) {
+			float at[3]; if (!Rd(list[i] + 0x30, at, 12)) continue; bool near_ = false;
+			for (Session* s : g_active) if (s->phase == 2 && s->mode == 1 && s->actor != list[i]) { const V3 c = mulMV(s->rootW.R, V3{ s->tr[0], s->tr[1], s->tr[2] }) * ((s->rootW.S != 0 ? s->rootW.S : 1.0f) / kUnit); if (std::fabs(at[0] - s->rootW.T[0] - c.x) < 400 && std::fabs(at[1] - s->rootW.T[1] - c.y) < 400 && std::fabs(at[2] - s->rootW.T[2] - c.z) < 350) { near_ = true; break; } }
+			if (!near_ || !Upright(list[i])) continue;
+			bool had = false; for (Passer& p : g_passers) if (p.a == list[i]) { p.there = had = true; break; }
+			Passer p; p.a = list[i]; p.there = true; if (!had && g_passers.size() < 24 && PasserSize(p.a, p)) g_passers.push_back(p);
+		}
+		g_passers.erase(std::remove_if(g_passers.begin(), g_passers.end(), [](const Passer& p) { return !p.there; }), g_passers.end());
+	}
+	for (Passer& p : g_passers) {
+		float at[3]; if (!Rd(p.a + 0x30, at, 12) || !(std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]))) { p.there = p.seen = false; continue; }
+		const V3 now{ at[0], at[1], at[2] }; if (p.seen && dt > 1e-4f) { const V3 v = (now - p.at) * (1.0f / dt); p.v = len(v) * kUnit < 12.0f ? p.v + (v - p.v) * std::min(1.0f, dt * 20.0f) : V3{ 0, 0, 0 }; }   // faster than that is a teleport
+		p.at = now; p.seen = true;
+	}
+}
+static int PassersFor(const Session& s, Walker* w, int cap) {      // those within reach of this body, in its own frame
+	int n = 0; const float S = s.rootW.S != 0 ? s.rootW.S : 1.0f, k = kUnit / S;
+	for (const Passer& p : g_passers) if (p.there && p.seen && p.a != s.actor && n < cap) {
+		bool ours = false; for (Session* o : g_active) if (o->actor == p.a) ours = true; if (ours) continue;     // it has just gone down itself
+		const V3 f = mulMTV(s.rootW.R, V3{ p.at.x - s.rootW.T[0], p.at.y - s.rootW.T[1], p.at.z - s.rootW.T[2] }) * k; const float dx = f.x - s.tr[0], dy = f.y - s.tr[1]; if (dx * dx + dy * dy > 9.0f || std::fabs(f.z - s.tr[2]) > 4.5f) continue;
+		w[n++] = { f, mulMTV(s.rootW.R, p.v) * k, p.height * k, p.radius * k };
+	}
+	return n;
+}
 static void PainOldDrive(Session& s, float stepped) {            // the same for a body on the old drive (creatures): the simulation does it, the game's bodies follow
-	const float cl = ClutchNow(s), sd = SideNow(s); if (stepped <= 0 || (cl <= 0 && sd <= 0)) return;
+	const float cl = ClutchNow(s), sd = SideNow(s); Walker wk[8]; const int nw = stepped > 0 && s.frame > 1 ? PassersFor(s, wk, 8) : 0; if (stepped <= 0 || (cl <= 0 && sd <= 0 && !nw)) return;
 	CouplePart sim[21]; for (int i = 0; i < 21; i++) { const float* t = s.tr + i * 7; float v[3] = { 0, 0, 0 }, w[3] = { 0, 0, 0 }; g_api->nm_agent_get_part_velocity(s.agent, i, v, w); sim[i] = { { t[0], t[1], t[2] }, { v[0], v[1], v[2] }, { w[0], w[1], w[2] }, norm(Q{ t[3], t[4], t[5], t[6] }) }; }
-	PainAlone(sim, stepped, cl, sd); float st[21 * 13]; bool ok = true;
+	PainAlone(sim, stepped, cl, sd); const int pushed = nw ? MakeWay(s.couple, wk, nw, nullptr, sim, nullptr, stepped, true) : 0; if (cl <= 0 && sd <= 0 && !pushed) return; float st[21 * 13]; bool ok = true;
 	for (int i = 0; i < 21; i++) { const CouplePart& a = sim[i]; const float v[13] = { a.p.x, a.p.y, a.p.z, a.q.x, a.q.y, a.q.z, a.q.w, a.v.x, a.v.y, a.v.z, a.w.x, a.w.y, a.w.z }; memcpy(st + i * 13, v, sizeof v); for (float f : v) ok = ok && std::isfinite(f); }
 	if (ok) g_api->nm_agent_set_part_states(s.agent, st, 21);
 }
@@ -794,6 +843,7 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	const bool first = s.frame <= 1; float worst = 0; int wp = -1; unsigned n = 0;
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
+	if (!first) { Walker wk[8]; const int nw = PassersFor(s, wk, 8); MakeWay(s.couple, wk, nw, sim, real, has, dt, stepped > 0); }     // the living go first
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		const V3 l = mulMV(s.rootW.R, real[i].v + cross(real[i].w, arm[i])) * (1.0f / toM), w = mulMV(s.rootW.R, real[i].w); const float lv[3] = { l.x, l.y, l.z }, av[3] = { w.x, w.y, w.z }; if (GameSetBodyVelocity(body[i], lv, av)) n++;
 	}
@@ -1653,6 +1703,7 @@ void ObserveReset() {
 
 static void PerfLog(const Session& s) {
 	Log("observe[%u]: summary: ended by %s after %.1f s of simulation (%u frames); kill impulse x%.2f, peak speed %.1f m/s, %d resyncs, the two bodies %.1f units apart on average (%.1f at most), %d ground refreshes, %d shots (%d of them reacted to)%s", s.id, s.endWhy ? s.endWhy : "a game state change or reload", s.simTime, s.frame, s.impScale, s.peakSpeed, s.resyncs, s.errN ? s.errSum / s.errN : 0.0, s.errTop, s.nGround, s.hits, s.reacts, s.knock ? (s.unconscious ? ", unconscious" : ", knocked down") : "");
+	if (s.couple.shoved) { static int said = 0; if (said++ < 60) Log("observe[%u]: made way for living characters on %d frames", s.id, s.couple.shoved); }
 	if (s.rawSet) Log("observe[%u]: the trunk bones' own axes strayed from its joints by up to %.0f (pelvis), %.0f, %.0f, %.0f, %.0f (upper spine) degrees", s.id, s.drift[0], s.drift[1], s.drift[2], s.drift[3], s.drift[4]);
 	if (g_x.profile && s.costN) Log("perf[%u]: %u frames, plugin cost avg %.3f ms, max %.2f ms; start-up: Begin %.1f ms, engine %.1f ms", s.id, s.costN, s.costSum / s.costN, s.costMax, s.beginMs, s.startMs);
 }
@@ -1965,6 +2016,7 @@ void ObserveTick() {
 	{ static unsigned pst = 0; uint32_t pl = 0, pls = 1; if (++pst % 3 == 0 && Rd(0x011DEA3C, &pl, 4) && pl && Rd(pl + 0x108, &pls, 4) && pls == 0) SamplePos(pl, GetTickCount()); if (g_pos.size() > 800) g_pos.clear(); }
 	static unsigned gsTick = 0; if (g_gsDirty && ++gsTick % 30 == 0) { if (ApplyGameSettings()) g_gsDirty = false; }
 	g_frameMs = 0; g_driven = 0; g_startedNow = false; g_buildLeft = g_x.buildMs; for (Session* a : g_active) if (a->mode == 1 && !a->dbodies.empty()) g_driven++;
+	{ static double prev = 0; const double n0 = NowMs(); const float wall = prev > 0 ? (float)std::min(0.1, (n0 - prev) / 1000.0) : 0.016f; prev = n0; PassersTick(GameDt(wall)); g_frameMs += NowMs() - n0; }
 	for (size_t i = 0; i < g_active.size();) {
 		const bool starting = g_active[i]->phase == 1; const double s0 = NowMs(); g_buildSpent = 0; const bool keep = Step(*g_active[i]); if (keep) FeedFace(*g_active[i]); const double c = NowMs() - s0;
 		if (!starting) g_frameMs += c - g_buildSpent; g_active[i]->costSum += c; g_active[i]->costMax = std::max(g_active[i]->costMax, c); g_active[i]->costN++;

@@ -107,3 +107,30 @@ float Couple(const CoupleCfg& c, CoupleBody& b, CouplePart* sim, CouplePart* rea
 	for (int i = 0; i < 21; i++) b.expect[i] = real[i].v + gravity * dt;
 	b.known = true; return sum / n;
 }
+int MakeWay(CoupleBody& b, const Walker* w, int n, CouplePart* sim, CouplePart* real, const bool* has, float dt, bool stepped) {
+	V3 c{ 0, 0, 0 }, sum{ 0, 0, 0 }, dv[21]{}; float m = 0; int hit = 0; bool in[21]{}; if (dt <= 0) return 0;
+	for (int i = 0; i < 21; i++) if (!has || has[i]) { c = c + real[i].p; m += 1; }
+	if (n > 0 && m > 0) { c = c * (1.0f / m);
+		for (int i = 0; i < 21; i++) if (!has || has[i]) {
+			// The last push had no effect: a wall or a piece of furniture is behind it. It is pressed less and less, so it is not forced through, and the living character walks over it.
+			if (b.asked[i] > 0.3f && dot(real[i].v, b.askedTo[i]) < 0.3f * b.asked[i]) b.stuck[i] = std::min(1.2f, b.stuck[i] + dt); else b.stuck[i] = std::max(0.0f, b.stuck[i] - 2 * dt);
+			const float k = 1.0f - 0.8f * std::min(1.0f, std::max(0.0f, (b.stuck[i] - 0.4f) / 0.6f)), fat = i <= 0 || (i >= 7 && i <= 10) ? 0.12f : i == 11 || i == 12 ? 0.10f : 0.06f;
+			b.asked[i] = 0;
+			for (int j = 0; j < n; j++) {
+				const V3 d = real[i].p - w[j].foot; if (d.z < -0.15f || d.z > w[j].height + 0.05f) continue;
+				const float r = std::sqrt(d.x * d.x + d.y * d.y), R = w[j].radius + fat; if (r >= R) continue;
+				// Out by the shortest way, leaning towards the side most of the body is on, so that it does not end up wrapped around a leg.
+				V3 o{ c.x - w[j].foot.x, c.y - w[j].foot.y, 0 }; const float ol = len(o); o = ol > 0.02f ? o * (1.0f / ol) : V3{ 1, 0, 0 };
+				V3 to = r > 0.01f ? V3{ d.x / r, d.y / r, 0 } + o * 0.8f : o; const float tl = len(to); to = tl > 0.05f ? to * (1.0f / tl) : o;
+				const float want = std::max(0.0f, dot(w[j].v, to)) + std::min(d.z < 0.35f ? 0.8f : 1.2f, (R - r) / 0.12f), need = want - dot(real[i].v + dv[i], to);
+				in[i] = true; if (want * k > b.asked[i]) { b.asked[i] = want * k; b.askedTo[i] = to; }
+				if (need > 0) dv[i] = dv[i] + to * std::min(need, 150.0f * dt * k);
+			}
+			if (in[i]) { hit++; sum = sum + dv[i]; }
+		}
+		const V3 rest = hit ? sum * (0.5f / m) : V3{ 0, 0, 0 };                                  // the rest of the body goes along a little, so the joints are not pulled at
+		if (hit) { b.shoved++; for (int i = 0; i < 21; i++) { if (!in[i]) dv[i] = rest; if (!has || has[i]) { real[i].v = real[i].v + dv[i]; b.expect[i] = b.expect[i] + dv[i]; } if (sim) b.aside[i] = b.aside[i] + dv[i]; } }
+	} else for (int i = 0; i < 21; i++) { b.asked[i] = 0; b.stuck[i] = std::max(0.0f, b.stuck[i] - 2 * dt); }
+	if (sim && stepped) for (int i = 0; i < 21; i++) { sim[i].v = sim[i].v + b.aside[i]; b.aside[i] = V3{ 0, 0, 0 }; }
+	return hit;
+}

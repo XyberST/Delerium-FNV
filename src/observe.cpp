@@ -1113,7 +1113,9 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	for (int i = 0; i < 21; i++) vMean = vMean + rv[i] * (1.0f / 21.0f);
 	for (int i = 0; i < 21; i++) s.rawKick = std::max(s.rawKick, len(rv[i] - vMean));
 	uint32_t pl0 = 0; const bool me = Rd(0x011DEA3C, &pl0, 4) && pl0 == s.actor;
-	const bool blast = s.blastHit || (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && !me && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
+	const bool bogus = !s.knock && !s.blastHit && s.hitWType < 0 && !me && std::max(len(rv[10]), len(vMean)) > 40.0f && !RecentPush(s.actor, GetTickCount(), 2500);   // no blast does that (36.9 m/s is the most ever logged): the game kicked a loose body wrongly, seen once at 83 m/s with a head shot off
+	if (bogus) { Log("observe[%u]: the game kicked it at %.1f m/s, which cannot be right: treated as a normal shot", s.id, std::max(len(rv[10]), len(vMean))); s.rawKick = 0; }
+	const bool blast = s.blastHit || (s.hitWType >= 9 && s.hitWType <= 12) || (s.knock && s.knockState == 1) || RecentPush(s.actor, GetTickCount(), 2500) || (s.hitWType < 0 && !me && !bogus && (len(rv[10]) > g_x.blastSpeed || len(vMean) > 8.0f));   // no weapon data: only a blast gets the whole body going that fast
 	if (!s.knock) {                                                                            // a bullet pushes a body over, it does not send it spinning through the air
 		V3 c{ 0, 0, 0 }, L{ 0, 0, 0 }, mv{ 0, 0, 0 }; float M = 0, I = 0, pm[21];
 		for (int i = 0; i < 21; i++) { float er, eh; int32_t par; pm[i] = 1; g_api->nm_build_part_info(g_fit, i, &pm[i], &er, &eh, &par); M += pm[i]; c = c + p[i] * pm[i]; mv = mv + rv[i] * pm[i]; }
@@ -1194,7 +1196,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const bool shot = gun && !blast && !s.knock, tooFast = !shot && chestSpeed > g_balanceMaxSpeed;     // a bullet is not a blast, however fast the game shoves the chest: until v0.60 one shotgun kill after the other skipped the stagger and flew off. HeavyKick alone decides for guns
 	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && !tooFast && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
 	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
-	const bool heavy = !headless && !s.knock && !isPlayer && gun && HeavyKicked(s);   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger
+	const bool heavy = !headless && !s.knock && !isPlayer && gun && HeavyKicked(s) && !(power >= 0 && power < 0.5f);   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger. A weak gun never does it: a head snapping back reads as a hard kick (12 damage from 20 m, three times in the v0.61 log)
 	if (power < 0 && gun && !s.knock && !isPlayer && !blast) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with an unknown weapon, kick %.1f m/s%s", s.id, s.rawKick, heavy ? ", heavy" : ""); }
 	if (shot && !heavy && chestSpeed > g_balanceMaxSpeed) { static int said = 0; if (said++ < 200) Log("observe[%u]: shoved at %.1f m/s by a bullet: not taken for a blast", s.id, chestSpeed); }
 	if (power >= 0) { static int said = 0; if (said++ < 200) Log("observe[%u]: killed with weapon %08X (%s): type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wr.from, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
@@ -1337,7 +1339,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	} else if (heavy) {
 		s.tl.push_back({ 0.0f, A_WINDMILL_ON, 0 }); s.tl.push_back({ 0.6f, A_STOP_ALL, 0 });
 		Log("observe[%u]: heavy hit (kick %.1f m/s, weapon power %.2f): knocked off its feet", s.id, s.rawKick, power);
-	} else if (s.verbose && g_balance) Log("observe[%u]: no balancing (%s, chest speed %.1f m/s)", s.id, s.headGone ? "head is gone" : (s.legGone ? "a leg is cut off" : (regionMul <= 0.0f ? "hit in the head" : "thrown too hard")), chestSpeed);
+	} else if (g_balance) Log("observe[%u]: no balancing (%s, chest speed %.1f m/s)", s.id, s.headGone ? "head is gone" : (s.legGone ? "a leg is cut off" : (regionMul <= 0.0f ? "hit in the head" : "thrown too hard")), chestSpeed);
 	if (!skipShot) g_api->nm_agent_task_shot(s.agent, s.world, nullptr, hitPart, at, dir, health);
 	if (crip) { g_api->nm_msg_begin(s.agent, "injury"); g_api->nm_msg_set_int(s.agent, "part", hitPart); g_api->nm_msg_set_float(s.agent, "amount", hitPart <= 6 ? 0.8f : 1.0f); g_api->nm_msg_send(s.agent, s.world); }
 	const double T3 = NowMs(); s.stageMs[0] = T1 - T0; s.stageMs[1] = T2 - T1; s.stageMs[2] = T3 - T2;

@@ -13,6 +13,7 @@
 #include "statics.h"
 #include "couple.h"
 #include "face.h"
+#include "rundir.h"
 #include "flames.h"
 #include "frames.h"
 #include "drama.h"
@@ -1172,7 +1173,16 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			const V3 mr = mulMTV(s.rootW.R, V3{ pit->second.vx, pit->second.vy, 0.0f }) * (1.0f / s.size);
 			if (len(mr) > 0.3f) { s.runSpeed = len(mr); s.tripDir = mr * (1.0f / len(mr)); }
 			const float ml = len(mr), along = ml > 0.01f ? (vMean.x * mr.x + vMean.y * mr.y) / ml : 0.0f;                 // a kick the other way is the bullet's, not lost speed
-			const V3 d = ml > 0.01f ? mr * (std::min(ml, std::max(0.0f, ml - along)) / ml) : V3{ 0, 0, 0 };
+			V3 d = ml > 0.01f ? mr * (std::min(ml, std::max(0.0f, ml - along)) / ml) : V3{ 0, 0, 0 };
+			float ap[3], vp[3];
+			if (g_x.runDirection && ml >= kRunDirSpeed && !blast && !isPlayer && (s.hitWType < 0 || s.hitWType > 2) && s.floorDrop <= 0.0f && AttackerPos(s.actor, ap) && Rd(s.actor + 0x30, vp, 12)) {   // shot while running at the shooter: stopped; running away: runs on into the fall
+				const V3 b = mulMTV(s.rootW.R, V3{ vp[0] - ap[0], vp[1] - ap[1], 0.0f }); const float bl = len(b);
+				if (bl > 0.01f) {
+					const RunShot r = RunIntoShot(ml, along, dot(b, mr) / (bl * ml));
+					d = mr * ((r.along - along) / ml); s.runSpeed = r.left;
+					static int said = 0; if (r.met != 0 && said++ < 200) Log("observe[%u]: shot while running %s at %.1f m/s: goes on at %.1f m/s (the game had it at %.1f)", s.id, r.met < 0 ? "at the shooter" : "away from the shooter", ml, r.along, along);
+				}
+			}
 			if (ml > 0.3f && len(d) > 0.05f) {
 				for (int i = 0; i < 21; i++) rv[i] = rv[i] + d * g_x.momentum;
 				vMean = vMean + d * g_x.momentum;

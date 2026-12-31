@@ -317,6 +317,18 @@
 					}
 				},
 				"8": {
+					"type": 4,
+					"enable": 1,
+					"title": "Running direction matters",
+					"mouse": "Shot while running at the shooter: stopped in their tracks. Shot while running away: they keep going and stumble forward.",
+					"vars": [
+						{
+							"configINI": "Reactions:RunDirection",
+							"default": 1
+						}
+					]
+				},
+				"9": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Chance to trip when killed running",
@@ -334,12 +346,12 @@
 						"valueMax": 1
 					}
 				},
-				"9": {
+				"10": {
 					"type": 0,
 					"enable": 1,
 					"title": "Time on their feet by hit (1 = normal)"
 				},
-				"10": {
+				"11": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Head",
@@ -357,7 +369,7 @@
 						"valueMax": 2
 					}
 				},
-				"11": {
+				"12": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Chest",
@@ -375,7 +387,7 @@
 						"valueMax": 2
 					}
 				},
-				"12": {
+				"13": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Hips",
@@ -393,7 +405,7 @@
 						"valueMax": 2
 					}
 				},
-				"13": {
+				"14": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Legs",
@@ -411,7 +423,7 @@
 						"valueMax": 2
 					}
 				},
-				"14": {
+				"15": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Arms",

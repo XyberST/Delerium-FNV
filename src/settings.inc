@@ -18,6 +18,7 @@
 { "Drive", "HoldUp", "0.6", "Help staying up: Lifts and steadies a staggering body. 0 = none, 0.6 = default, 1.5 = most. (0 to 1.5)" },
 { "General", "StumbleSpeed", "1.8", "Stumble speed (metres a second): The fastest a staggering body is pushed along. Above about 2.5 it mostly just falls over. (0.5 to 4)" },
 { "Reactions", "HeavyKick", "7", "Heavy hit limit: A shot that kicks harder than this knocks a person straight off their feet. Lower = more guns do it. 0 = never. (0 to 20)" },
+{ "Reactions", "RunDirection", "1", "Running direction matters: Shot while running at the shooter: stopped in their tracks. Shot while running away: they keep going and stumble forward. (0 or 1)" },
 { "Reactions", "TripChance", "0.8", "Chance to trip when killed running: They stumble on and tumble over. 0 = never, 1 = always. (0 to 1)" },
 { "General", "HeadHitBalance", "0.4", "Head: Multiplies the time on their feet after a head shot. 0 = drop at once. (0 to 2)" },
 { "General", "TorsoHitBalance", "1", "Chest: Multiplies the time on their feet after a chest hit. (0 to 2)" },

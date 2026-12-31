@@ -79,6 +79,7 @@ struct ExtraCfg {
 	bool deathFallback = true, playerDeathCam = true;   // actors that die without a damage event (console kill, script, poison) start from the life state; a first-person player death switches to the third-person camera
 	float resyncMin = 12.0f;                     // the worst-body test of the resync only counts when the mean error is at least this
 	float explosionForce = 3.0f, explosionForceAngular = 1.0f, projectileForce = 1.0f, bodyBuoyancy = 1.0f, limbBuoyancy = 1.0f, grabStrength = 1.0f;   // multipliers on the game's own settings (explosion force linear/angular, impulse of a bullet on a body, water buoyancy of body/limbs, grab strength)
+	bool runDirection = true;                    // shot while running: at the shooter = stopped, away = runs on (rundir.h)
 	float momentum = 1.0f;                       // a running actor keeps its running speed when it ragdolls (0 = off)
 	float shotShake = 5.0f;                      // each shot of rapid fire on a dying, standing actor twists its chest alternately (kg m/s, 0 = off)
 	bool hitData = true;                 // read the game's hit data (hit location, weapon) when an actor is damaged

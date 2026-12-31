@@ -32,6 +32,7 @@ PAGES = [
   num('Drive:HoldUp', 0.6, 0, 1.5, 0.1, 'Help staying up', 'Lifts and steadies a staggering body. 0 = none, 0.6 = default, 1.5 = most.'),
   num('General:StumbleSpeed', 1.8, 0.5, 4, 0.1, 'Stumble speed (metres a second)', 'The fastest a staggering body is pushed along. Above about 2.5 it mostly just falls over.'),
   num('Reactions:HeavyKick', 7, 0, 20, 0.5, 'Heavy hit limit', 'A shot that kicks harder than this knocks a person straight off their feet. Lower = more guns do it. 0 = never.'),
+  on('Reactions:RunDirection', 1, 'Running direction matters', 'Shot while running at the shooter: stopped in their tracks. Shot while running away: they keep going and stumble forward.'),
   num('Reactions:TripChance', 0.8, 0, 1, 0.05, 'Chance to trip when killed running', 'They stumble on and tumble over.' + CH),
   H('Time on their feet by hit (1 = normal)'),
   num('General:HeadHitBalance', 0.4, 0, 2, 0.1, 'Head', 'Multiplies the time on their feet after a head shot. 0 = drop at once.'),

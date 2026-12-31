@@ -95,7 +95,7 @@ struct ExtraCfg {
 	bool knockdown = true;               // living actors knocked down by the game (explosion blast, knocked out) get Delirium until the game starts getting them up
 	bool playerDeath = true;              // the player's own death ragdoll gets Delirium too (needs the PlayerCharacter[206] slot probe)
 	// reactions
-	bool burn = true, shock = true, explosion = true, gutCurl = true, fall = true, dumpNodes = true, burnByDamageTicks = true;
+	bool burnByFlames = true; bool burn = true, shock = true, explosion = true, gutCurl = true, fall = true, dumpNodes = true, burnByDamageTicks = true;
 	float burnBalanceSeconds = 1.2f, burnFlailSeconds = 4.0f; int dotTicks = 3; float dotWindow = 6.0f;
 	float shockBalanceSeconds = 0.6f, shockSeconds = 2.5f;
 	float explosionSeconds = 1.6f, explosionRollChance = 0.3f, explosionWritheChance = 0.3f;

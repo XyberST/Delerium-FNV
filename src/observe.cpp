@@ -13,6 +13,7 @@
 #include "statics.h"
 #include "couple.h"
 #include "face.h"
+#include "flames.h"
 #include "frames.h"
 #include "drama.h"
 #include "weapon.h"
@@ -949,6 +950,12 @@ static bool ApplyScript(Session& s, const char* base, float t0, const TimeVars& 
 	if (endT) *endT = last; if (hasNext) *hasNext = nxt;
 	return true;
 }
+static void StartBurning(Session& s, float t0, float rr) {         // the arms windmill while it staggers, then it writhes on the ground
+	const float up = g_x.burnBalanceSeconds * (0.7f + 0.6f * rr), t = t0 + up + 0.05f; s.kind = 1; s.balanceFor = s.balanceT + up;
+	TimeVars tv; tv.balance = up; tv.burn = g_x.burnFlailSeconds;
+	if (!ApplyScript(s, "Burn", t0, tv)) { s.tl.push_back({ t0, A_WINDMILL_ON, 0 }); s.tl.push_back({ t, A_WRITHE_FULL, 0 }); s.tl.push_back({ t, A_PEDAL_ON, 0 }); s.tl.push_back({ t + g_x.burnFlailSeconds, A_STOP_ALL, 0 }); }
+	Log("observe[%u]: reaction: burning%s", s.id, t0 > 0 ? " (caught fire just after the killing hit)" : "");
+}
 // A knocked-down actor keeps fumbling on the floor until the game gets it up: cycles of writhing, pedalling and curling with short limp pauses.
 static void ScheduleAgony(Session& s) {
 	if (s.unconscious && s.rt > g_x.unconsciousAgonySeconds) return;                       // an unconscious actor stops writhing after a while and lies limp
@@ -1253,7 +1260,10 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	float health = g_shotHealth;                                                              // 'fatal' by default: the body collapses at once
 	const float rr = Rnd01();
 	const bool airborne = !drowning && g_x.fall && s.floorDrop > 0.0f && !s.headGone && (!isPlayer || vMean.z < -2.0f);   // the player's floor reading is not to be trusted on its own (it said 7 m on flat ground)                          // shot in the air, or thrown off a ledge
-	const bool burning = !airborne && g_x.burn && willBalance && (s.nodeBurn || s.hitFire || (g_x.burnByDamageTicks && s.dotCount >= g_x.dotTicks && !located && chestSpeed < 0.8f));   // three hits in a row are also just three bullets: burning to death comes without a kick
+	const FlameLook fl = g_x.burn && g_x.burnByFlames && !s.knock ? LookForFlames(s.actor) : FlameLook();
+	if (fl.effects) { static int said = 0; if (said++ < 60) Log("observe[%u]: %s: %s", s.id, fl.burning ? "flames on it" : "effects on it, not known as fire", fl.why); }
+	const bool guess = !(g_x.burnByFlames && FlamesProven() && !fl.effects);                    // no effect on it at all: hit three times, not burning
+	const bool burning = !airborne && g_x.burn && willBalance && (fl.burning || s.nodeBurn || s.hitFire || (guess && g_x.burnByDamageTicks && s.dotCount >= g_x.dotTicks && !located && chestSpeed < 0.8f));   // three hits in a row are also just three bullets: burning to death comes without a kick
 	const bool shocked = !airborne && !burning && g_x.shock && willBalance && (s.nodeShock || s.hitShock);
 	const bool thrown = !airborne && !burning && !shocked && g_x.explosion && !s.headGone && (s.knock ? s.knockState == 1 : (regionMul > 0.0f && chestSpeed > g_balanceMaxSpeed));
 	const bool gut = g_x.gutCurl && located && (hitPart == 0 || hitPart == 7 || hitPart == 8) && Rnd01() < g_x.gutCurlChance;
@@ -1292,10 +1302,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 		health = g_balanceHealth; s.balancing = true; s.pelvis0 = p[0].z;                                             // 100 or more keeps the body upright until we tell it to relax
 		if (!g_balancePush) { dir[0] = dir[1] = dir[2] = 0.0f; }
 		if (s.kind == 1) {                                                                       // burning: arms windmill while it staggers, then it writhes on the ground
-			s.balanceFor = g_x.burnBalanceSeconds * (0.7f + 0.6f * rr); const float t = s.balanceFor + 0.05f;
-			TimeVars tv; tv.balance = s.balanceFor; tv.burn = g_x.burnFlailSeconds;
-			if (!ApplyScript(s, "Burn", 0.0f, tv)) { s.tl.push_back({ 0.0f, A_WINDMILL_ON, 0 }); s.tl.push_back({ t, A_WRITHE_FULL, 0 }); s.tl.push_back({ t, A_PEDAL_ON, 0 }); s.tl.push_back({ t + g_x.burnFlailSeconds, A_STOP_ALL, 0 }); }
-			Log("observe[%u]: reaction: burning", s.id);
+			StartBurning(s, 0.0f, rr);
 		} else if (s.kind == 2) {                                                                // shocked: convulses
 			s.balanceFor = g_x.shockBalanceSeconds * (0.7f + 0.6f * rr); const float t = s.balanceFor + 0.05f;
 			TimeVars tv; tv.balance = s.balanceFor; tv.shock = g_x.shockSeconds;
@@ -1564,6 +1571,9 @@ static bool Step(Session& s) {
 				}
 				BuildFree(s.build); s.build = nullptr;
 			}
+		}
+		if (g_x.burn && g_x.burnByFlames && s.kind == 0 && s.frame % 6 == 0 && s.rt < 1.5f && s.balancing && !s.relaxed && !s.knock && !s.headGone && !s.gutPain && s.tlNext >= s.tl.size()) {      // the hit that kills comes before the flames it lights
+			const FlameLook fl = LookForFlames(s.actor); if (fl.burning) { Log("observe[%u]: flames on it: %s", s.id, fl.why); StartBurning(s, s.rt, Rnd01()); }
 		}
 		ProcessHits(s);
 		while (s.tlNext < s.tl.size() && s.rt >= s.tl[s.tlNext].t) { DoAct(s, s.tl[s.tlNext].a, s.tl[s.tlNext].v); s.tlNext++; }   // scripted flailing, curling, bracing

@@ -26,4 +26,6 @@ bool GameSetMotionType(uint32_t collisionObject, int motionType);
 bool GameBodyOk(uint32_t bhkRigidBody);
 void GameBodyDescribe(uint32_t bhkRigidBody, char* out, size_t n);                                      // true if the object's vtable has the expected setters
 bool GameGetBodyMotion(uint32_t bhkRigidBody, float com[3], float lin[3], float ang[3]);   // centre of mass (Havok units, world), its velocity (Havok units a second), spin (rad/s)
+bool GameBodyAsleep(uint32_t bhkRigidBody);
+bool GameWakeBody(uint32_t bhkRigidBody);
 bool GameSetBodyVelocity(uint32_t bhkRigidBody, const float lin[3], const float ang[3]);

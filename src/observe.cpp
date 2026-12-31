@@ -191,7 +191,7 @@ struct Session {
 	float lastHitT = -9, lastImpT = -9, extended = 0; int hits = 0, hitWType = -1; LONG impSeen = 0; DWORD startTick = 0, dmgSeen = 0;   // shooting it while it is dying; the weapon type of the killing hit
 	bool real = false; bool gOpen = false; float gFrom = 0;                      // the ground under it has a drop deeper than the rays reached; the body's height when that mesh was asked for
 	float shakeSign = 1.0f; bool needDynamic = false, resyncArmed = true, pendShorten = false; float shortenAt = 0, peakSpeed = 0, impScale = 1; int driveWorstPart = -1, nGround = 0; const char* endWhy = nullptr;   // death fallback; resync hysteresis; deferred shortening; the end-of-session summary
-	float driveMaxErr = 0, lastResync = -9, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
+	float driveMaxErr = 0, lastResync = -9, gcx = 0, gcy = 0, gLow = 0, gLast = -9; int errFrames = 0, resyncs = 0, wakes = 0; bool meshed = false; GroundGrid* gnext = nullptr;   // blocked-body resync, ground following
 	bool drown = false; float waterZ = 0;                       // died in water
 	uint32_t unconState = 3; bool hitFire = false, hitShock = false, blastHit = false; int hitLoc = -1;   // life state it went down with (3 unconscious, 6 essential down); the game's hit data
 	bool unconscious = false; int woundPart = -1; int lodFrame = 0; float lodRate = 0;   // life state 3; the rig part that was hit (-1 unknown); distance-based step rate
@@ -583,6 +583,11 @@ static void Begin(uint32_t actor, bool knock = false, int knockState = 0, bool n
 		if (said3++ < 40) Log("observe[%u]: actor %08X is %.2f times the player's leg length (%s)", s->id, actor, ratio, cvt == 0x10870AC ? "creature" : "character");
 		if (cvt == 0x10870AC && ratio < g_x.smallScale) { Log("observe[%u]: creature %08X is too small for a human body (%.2f), left to the game", s->id, actor, ratio); g_refusedLarge[actor] = now; delete s; return; }
 		if (!g_x.largeActors && ratio > g_x.largeScale) { Log("observe[%u]: actor %08X is large (%.2f), left to the game (LargeActors=0)", s->id, actor, ratio); g_refusedLarge[actor] = now; delete s; return; } } }
+	if (isCreature && g_x.humanShape > 0) {                                  // bighorners, mole rats and robots have a "Bip01" skeleton too, and got a man's ragdoll up to v0.57
+		uint32_t base = 0; uint8_t ct = 0xFF; if (Rd(actor + 0x20, &base, 4) && base) Rd(base + 0x12C, &ct, 1);      // TESCreature::type, 6 = robot
+		float r[4], lo = 1e9f, hi = 0; BodySize(actor, r); for (float v : r) if (v > 0) { lo = std::min(lo, v); hi = std::max(hi, v); }
+		if (ct == 6 || (hi > 0 && hi > lo * g_x.humanShape)) { static int sh = 0; if (sh++ < 20) Log("observe[%u]: creature %08X (type %d) is not shaped like a person (limbs %.2f %.2f %.2f %.2f of a man's), left to the game", s->id, actor, ct, r[0], r[1], r[2], r[3]); g_refusedLarge[actor] = now; delete s; return; }
+	}
 	if (isCreature && g_x.creatureSize) {                                    // up to v0.51 a super mutant, 1.41 times a man, was driven by a man's body: it was pulled out of shape at once and trembled
 		float r[4]; const float k = BodySize(actor, r); if (k > 0.5f && k < 2.5f && std::fabs(k - 1.0f) > 0.03f) { s->size = k; s->rootW.S = (s->rootW.S != 0 ? s->rootW.S : 1.0f) * k; }
 		static int said4 = 0; if (said4++ < 40) Log("observe[%u]: creature size: thigh %.2f, shin %.2f, upper arm %.2f, forearm %.2f of a man's: the simulation is sized %.2f", s->id, r[0], r[1], r[2], r[3], s->size);
@@ -846,6 +851,10 @@ static void CoupleBodies(Session& s, float dt, float stepped) {
 	const int moved0 = s.couple.moved; s.realFast = 0; for (int i = 0; i < 21; i++) if (has[i]) s.realFast = std::max(s.realFast, len(real[i].v));
 	const float err = Couple(c, s.couple, sim, real, has, dt, stepped, !fighting, first, s.gravity, &worst, &wp);
 	if (!first) { Walker wk[8]; const int nw = PassersFor(s, wk, 8); MakeWay(s.couple, wk, nw, sim, real, has, dt, stepped > 0); }     // the living go first
+	if (g_x.wakeBodies && !first && (err * S / kUnit > 6.0f || fighting)) {                       // asleep while the simulation still moves: woken, or it lies still and the two bodies drift apart
+		bool woke = false; for (int i = 0; i < 21; i++) if (has[i] && len(real[i].v) + len(real[i].w) * 0.2f > 0.15f && GameBodyAsleep(body[i])) woke = GameWakeBody(body[i]) || woke;
+		if (woke) s.wakes++;
+	}
 	for (int i = 0; i < 21; i++) if (has[i]) {
 		const V3 l = mulMV(s.rootW.R, real[i].v + cross(real[i].w, arm[i])) * (1.0f / toM), w = mulMV(s.rootW.R, real[i].w); const float lv[3] = { l.x, l.y, l.z }, av[3] = { w.x, w.y, w.z }; if (GameSetBodyVelocity(body[i], lv, av)) n++;
 	}
@@ -1704,6 +1713,7 @@ void ObserveReset() {
 }
 
 static void PerfLog(const Session& s) {
+	if (s.wakes) Log("observe[%u]: the game had put the body to sleep while the simulation still moved: woken %d times", s.id, s.wakes);
 	Log("observe[%u]: summary: ended by %s after %.1f s of simulation (%u frames); kill impulse x%.2f, peak speed %.1f m/s, %d resyncs, the two bodies %.1f units apart on average (%.1f at most), %d ground refreshes, %d shots (%d of them reacted to)%s", s.id, s.endWhy ? s.endWhy : "a game state change or reload", s.simTime, s.frame, s.impScale, s.peakSpeed, s.resyncs, s.errN ? s.errSum / s.errN : 0.0, s.errTop, s.nGround, s.hits, s.reacts, s.knock ? (s.unconscious ? ", unconscious" : ", knocked down") : "");
 	if (s.couple.shoved) { static int said = 0; if (said++ < 60) Log("observe[%u]: made way for living characters on %d frames", s.id, s.couple.shoved); }
 	if (s.rawSet) Log("observe[%u]: the trunk bones' own axes strayed from its joints by up to %.0f (pelvis), %.0f, %.0f, %.0f, %.0f (upper spine) degrees", s.id, s.drift[0], s.drift[1], s.drift[2], s.drift[3], s.drift[4]);

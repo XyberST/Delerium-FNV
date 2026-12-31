@@ -116,9 +116,13 @@ float GameFrameSeconds() {
 }
 #ifdef _MSC_VER
 typedef void(__thiscall* VelFn)(void*, const float*);
+typedef void(__thiscall* WakeFn)(void*);
+static bool CallWake(void* e) { __try { ((WakeFn)(uintptr_t)0x00C9C1D0)(e); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 static bool CallVel(uint32_t fn, uint32_t body, const float* v) { __try { ((VelFn)(uintptr_t)fn)((void*)(uintptr_t)body, v); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 #else
 typedef void(__attribute__((thiscall)) * VelFn)(void*, const float*);
+typedef void(__attribute__((thiscall)) * WakeFn)(void*);
+static bool CallWake(void* e) { ((WakeFn)(uintptr_t)0x00C9C1D0)(e); return true; }
 static bool CallVel(uint32_t fn, uint32_t body, const float* v) { ((VelFn)(uintptr_t)fn)((void*)(uintptr_t)body, v); return true; }
 #endif
 // bhkRigidBody + 8 = hkpRigidBody, whose hkpMaxSizeMotion lives at +0xE0 (FalloutNV.exe 1.4.0.525). The motion's virtual slots 16 / 17 (0xC864B0 / 0xC864D0) store a vector at
@@ -148,6 +152,22 @@ bool GameSetBodyVelocity(uint32_t body, const float lin[3], const float ang[3]) 
 	alignas(16) float l[4] = { lin[0], lin[1], lin[2], 0 }, w[4] = { ang[0], ang[1], ang[2], 0 };
 	for (int i = 0; i < 3; i++) if (!(std::fabs(l[i]) < 1000.0f) || !(std::fabs(w[i]) < 100.0f)) return false;    // never hand the engine a huge or NaN value
 	return CallVel(a, m, l) && CallVel(b, m, w);
+}
+// Writing a velocity into the motion does not wake a body that Havok has put to sleep: it then ignores every push and lies still while the simulation goes on without it (the v0.56 log: the game's
+// pelvis at exactly the same height for 4 s). The game's own setters (0x561800) call hkpEntity::activate (0xC9C1D0) first; so do we. Only used when that call is found where it is expected.
+bool GameBodyAsleep(uint32_t body) {
+	uint32_t hkp = 0, world = 0, isl = 0; uint8_t f = 0, type = 0;
+	if (!GameBodyOk(body) || !Rd(body + 8, &hkp, 4) || !Rd(hkp + 8, &world, 4) || world < 0x10000 || !Rd(hkp + 0xCC, &isl, 4) || isl < 0x10000 || !Rd(isl + 0x26, &f, 1)) return false;
+	return Rd(hkp + 0xE8, &type, 1) && type != 5 && ((f >> 2) & 3) == 0;                  // 5 = fixed; the island's flag is what 0xC9BFF0 (isActive) reads
+}
+bool GameWakeBody(uint32_t body) {
+	static bool checked, ok;
+	if (!checked) {
+		checked = true; int found = 0;
+		for (uint32_t fn : { 0x00561800u, 0x00631100u }) { uint8_t c[0x60] = {}; if (!Rd(fn, c, sizeof c)) continue; for (int i = 0; i + 5 <= (int)sizeof c; i++) { int32_t rel; memcpy(&rel, c + i + 1, 4); if (c[i] == 0xE8 && fn + i + 5 + (uint32_t)rel == 0x00C9C1D0u) { found++; break; } } }
+		ok = found == 2; Log("game: waking of sleeping bodies %s", ok ? "ready" : "is not as expected, left out");
+	}
+	uint32_t hkp = 0; return ok && Rd(body + 8, &hkp, 4) && CallWake((void*)(uintptr_t)hkp);
 }
 bool GameSetMotionType(uint32_t co, int type) {
 	static bool checked, ok;

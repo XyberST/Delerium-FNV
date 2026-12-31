@@ -1190,14 +1190,16 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 			}
 		}
 	}
-	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && chestSpeed <= g_balanceMaxSpeed && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
-	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
 	const bool gun = (s.hitWType < 0 || s.hitWType > 2) && !(s.hitWType >= 9 && s.hitWType <= 12);
+	const bool shot = gun && !blast && !s.knock, tooFast = !shot && chestSpeed > g_balanceMaxSpeed;     // a bullet is not a blast, however fast the game shoves the chest: until v0.60 one shotgun kill after the other skipped the stagger and flew off. HeavyKick alone decides for guns
+	const bool headless = s.headGone && !drowning && !s.knock && !s.legGone && g_balance && g_x.headlessSeconds > 0 && s.floorDrop <= 0.0f && !tooFast && Rnd01() < g_x.headlessChance;   // the body stays up for a moment without its head
+	HitRec wr; WeaponHit wh; const float power = !s.knock && !isPlayer ? HitPower(s.actor, s.ratio, wr, wh) : -1.0f;   // the weapon says how hard it was; the kick only when the weapon is not known, or is in between
 	const bool heavy = !headless && !s.knock && !isPlayer && gun && HeavyKicked(s);   // off its feet: only by the kick the game really gave it. The weapon is just logged: v0.42-0.43 let it decide, and every big gun threw the body and skipped the stagger
 	if (power < 0 && gun && !s.knock && !isPlayer && !blast) { static int said = 0; if (said++ < 60) Log("observe[%u]: killed with an unknown weapon, kick %.1f m/s%s", s.id, s.rawKick, heavy ? ", heavy" : ""); }
+	if (shot && !heavy && chestSpeed > g_balanceMaxSpeed) { static int said = 0; if (said++ < 200) Log("observe[%u]: shoved at %.1f m/s by a bullet: not taken for a blast", s.id, chestSpeed); }
 	if (power >= 0) { static int said = 0; if (said++ < 200) Log("observe[%u]: killed with weapon %08X (%s): type %d, base damage %d, %d projectiles (%d hits at once), %.1f m away, kick %.1f m/s -> power %.2f%s", s.id, wr.weap, wr.from, wh.type, wh.damage, wh.projectiles, wh.landed, wh.metres, s.rawKick, power, heavy ? ", heavy" : ""); }
 	int cripPart = -1; V3 cripDirW{ 0, 0, 0 }; const bool crip = s.knock && s.unconscious && CripFor(s.actor, cripPart, cripDirW);   // a crippled limb put it down: it staggers on it first
-	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && chestSpeed <= g_balanceMaxSpeed && regionMul > 0.0f));
+	const bool willBalance = !heavy && (headless || crip || (!drowning && !s.knock && g_balance && !s.headGone && !s.legGone && !tooFast && regionMul > 0.0f));
 	const bool trip = willBalance && !headless && !s.knock && g_x.tripChance > 0 && s.runSpeed > g_x.tripSpeed && Rnd01() < g_x.tripChance;
 	const float bf = trip ? 1.0f : willBalance ? std::min(1.0f, g_balanceVelScale * g_x.drama) : 1.0f, vs = g_velScale * bf;                       // a body that is meant to stay up inherits less of the kill's motion
 	const float turning = Calm(rv, wv, p, willBalance && !trip && s.kind == 0 ? 2.5f : 0.0f);     // turning over is what brings a stagger down early, not the kick of the limb that was hit (tools/stagger_test.py)
@@ -1275,7 +1277,7 @@ static bool StartAgent(Session& s, const V3* p, const Q* q, LARGE_INTEGER c, flo
 	const bool guess = !(g_x.burnByFlames && FlamesProven() && !fl.effects);                    // no effect on it at all: hit three times, not burning
 	const bool burning = !airborne && g_x.burn && willBalance && (fl.burning || s.nodeBurn || s.hitFire || (guess && g_x.burnByDamageTicks && s.dotCount >= g_x.dotTicks && !located && chestSpeed < 0.8f));   // three hits in a row are also just three bullets: burning to death comes without a kick
 	const bool shocked = !airborne && !burning && g_x.shock && willBalance && (s.nodeShock || s.hitShock);
-	const bool thrown = !airborne && !burning && !shocked && g_x.explosion && !s.headGone && (s.knock ? s.knockState == 1 : (regionMul > 0.0f && chestSpeed > g_balanceMaxSpeed));
+	const bool thrown = !airborne && !burning && !shocked && g_x.explosion && !s.headGone && (s.knock ? s.knockState == 1 : (regionMul > 0.0f && (tooFast || (heavy && chestSpeed > g_balanceMaxSpeed))));
 	const bool gut = g_x.gutCurl && located && (hitPart == 0 || hitPart == 7 || hitPart == 8) && Rnd01() < g_x.gutCurlChance;
 	s.kind = drowning ? 5 : airborne ? 4 : burning ? 1 : shocked ? 2 : thrown ? 3 : 0;
 	bool skipShot = false;

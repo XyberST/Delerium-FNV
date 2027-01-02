@@ -171,6 +171,18 @@
 					]
 				},
 				"14": {
+					"type": 4,
+					"enable": 1,
+					"title": "Badly hurt people hold their wound",
+					"mouse": "Below half health they hunch over, with a free hand on the wound if the weapon leaves them one.",
+					"vars": [
+						{
+							"configINI": "Living:HoldWound",
+							"default": 1
+						}
+					]
+				},
+				"15": {
 					"type": 2.5,
 					"enable": 1,
 					"title": "Flinch size (degrees)",

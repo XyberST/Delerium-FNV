@@ -68,6 +68,7 @@ struct ExtraCfg {
 	bool staggerOverlay = false; float staggerDown = 1.2f;   // the old way (a pose laid over the animation) instead of a real ragdoll; how long it stays down after the stagger
 	bool crippleStagger = false; float staggerSeconds = 1.5f, staggerPush = 0.4f; int maxStaggers = 3;   // a crippled limb: a short Delirium stumble on the visible body, blended back into the animation
 	bool flinch = true; float flinchDegrees = 22.0f, flinchSeconds = 0.7f, flinchRange = 3000.0f;   // living NPCs: the upper body is knocked back by a hit and springs back (a physics layer on top of the animation)
+	bool holdWound = true; float holdHealth = 0.5f, hunchDegrees = 18.0f;   // living people below this share of their health: a free hand on the wound, and a hunched back
 	bool fetalAgony = true, holdGut = true;      // knocked-down / unconscious actors curl up, kick their legs and hold their gut
 	bool drown = true; float drownDepth = 0.9f, drownSeconds = 6.0f, drownBuoyancy = 0.92f, drownDrag = 2.0f;   // actors that die in water: depth of the feet below the surface (m), struggle time, how much of gravity the water cancels, drag
 	bool shotReact = true; float shotRapidWindow = 0.35f, shotExtend = 1.5f, shotMaxExtend = 4.0f, shotShorten = 0.35f, shotPush = 12.0f;   // shooting an actor that is dying on its feet

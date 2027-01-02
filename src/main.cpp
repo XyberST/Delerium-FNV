@@ -107,6 +107,7 @@ static void ApplyIni(const std::string& ini) {
 		x.deathFallback = B("Reactions", "DeathFallback", x.deathFallback); x.playerDeathCam = B("Reactions", "PlayerDeathCam", x.playerDeathCam); x.resyncMin = F("Drive", "ResyncMin", x.resyncMin);
 		x.runDirection = B("Reactions", "RunDirection", x.runDirection); x.tripSpeed = F("Reactions", "TripSpeed", x.tripSpeed); x.tripChance = F("Reactions", "TripChance", x.tripChance); x.heavyKick = F("Reactions", "HeavyKick", x.heavyKick); x.kneesChance = F("Reactions", "KneesChance", x.kneesChance); x.grabChance = F("Reactions", "GrabChance", x.grabChance); x.grabReach = F("Reactions", "GrabReach", x.grabReach); x.crawlChance = F("Reactions", "CrawlChance", x.crawlChance);
 		x.crippleStagger = B("Living", "Stagger", x.crippleStagger); x.staggerOverlay = B("Living", "StaggerOverlay", x.staggerOverlay); x.staggerDown = F("Living", "StaggerDownSeconds", x.staggerDown); x.staggerSeconds = F("Living", "StaggerSeconds", x.staggerSeconds); x.staggerPush = F("Living", "StaggerPush", x.staggerPush); x.maxStaggers = (int)F("Living", "MaxStaggers", (float)x.maxStaggers);
+		x.holdWound = B("Living", "HoldWound", x.holdWound); x.holdHealth = F("Living", "HoldWoundHealth", x.holdHealth); x.hunchDegrees = F("Living", "HunchDegrees", x.hunchDegrees);
 		x.flinch = B("Living", "Flinch", x.flinch); x.flinchDegrees = F("Living", "FlinchDegrees", x.flinchDegrees); x.flinchSeconds = F("Living", "FlinchSeconds", x.flinchSeconds); x.flinchRange = F("Living", "FlinchRange", x.flinchRange);
 		x.fetalAgony = B("Reactions", "FetalAgony", x.fetalAgony); x.holdGut = B("Reactions", "HoldGut", x.holdGut);
 		x.drown = B("Reactions", "Drown", x.drown); x.drownDepth = F("Reactions", "DrownDepth", x.drownDepth); x.drownSeconds = F("Reactions", "DrownSeconds", x.drownSeconds); x.drownBuoyancy = F("Reactions", "DrownBuoyancy", x.drownBuoyancy); x.drownDrag = F("Reactions", "DrownDrag", x.drownDrag);
@@ -118,7 +119,7 @@ static void ApplyIni(const std::string& ini) {
 		x.fall = B("Reactions", "Fall", x.fall); x.fallMinHeight = F("Reactions", "FallMinHeight", x.fallMinHeight); x.fallCatchChance = F("Reactions", "FallCatchChance", x.fallCatchChance);
 		x.flailStiffness = F("Reactions", "FlailStiffness", x.flailStiffness); x.flailAmplitude = F("Reactions", "FlailAmplitude", x.flailAmplitude); x.flailPeriod = F("Reactions", "FlailPeriod", x.flailPeriod);
 		x.enabled = IniInt("General", "Enabled", 1) != 0;
-		if (!x.enabled) { x.flinch = x.crippleStagger = x.playerDeathCam = false; x.explosionForce = x.explosionForceAngular = x.projectileForce = x.bodyBuoyancy = x.limbBuoyancy = x.grabStrength = 1.0f; }   // switched off in the menu: the game as it was
+		if (!x.enabled) { x.flinch = x.holdWound = x.crippleStagger = x.playerDeathCam = false; x.explosionForce = x.explosionForceAngular = x.projectileForce = x.bodyBuoyancy = x.limbBuoyancy = x.grabStrength = 1.0f; }   // switched off in the menu: the game as it was
 		ObserveSetExtra(x);
 		{ char rk[16]; IniStr("General", "ReloadKey", "0x79", rk, sizeof rk); ObserveSetReloadHook(&ReloadSettings, (int)strtoul(rk, nullptr, 0)); }      // F10 by default (0x79), 0 = off
 	}

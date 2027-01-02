@@ -23,6 +23,7 @@ PAGES = [
   H('Around the living'),
   on('Drive:MakeWay', 1, 'Living characters push ragdolls aside', 'You and NPCs shove an active ragdoll out of the way and are never blocked by it. Off = they pass through each other.'),
   on('Living:Flinch', 1, 'Flinch when hit', 'A hit knocks a living NPC\'s upper body back for a moment.'),
+  on('Living:HoldWound', 1, 'Badly hurt people hold their wound', 'Below half health they hunch over, with a free hand on the wound if the weapon leaves them one.'),
   num('Living:FlinchDegrees', 22, 5, 45, 1, 'Flinch size (degrees)', 'How far a hit bends the back and neck at most.')]),
  ('Staggering', [
   num('Reactions:Strength', 1.5, 0.5, 2.5, 0.1, 'Reaction strength', 'How much a dying body acts up: arching, twisting, struggling. 1 = calm, 1.5 = default, 2 = a lot.'),

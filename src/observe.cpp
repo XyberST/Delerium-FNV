@@ -14,6 +14,7 @@
 #include "couple.h"
 #include "face.h"
 #include "rundir.h"
+#include "wounds.h"
 #include "flames.h"
 #include "frames.h"
 #include "drama.h"
@@ -1727,7 +1728,9 @@ static void WatchTick() {
 	}
 }
 
+static void HurtForget();
 void ObserveReset() {
+	HurtForget();
 	FaceReset();
 	g_watch.clear();
 	g_pos.clear(); g_gsDirty = true; g_dyingSince.clear(); g_deadSince.clear(); g_recentKnock.clear(); g_refusedLarge.clear();                                          // save load, new game, exit to menu: every actor pointer we hold becomes invalid
@@ -1987,12 +1990,121 @@ static bool StepStagger(Stagger& g) {
 	DriveTurns(s, tr);
 	return true;
 }
+// ---- living people who are badly hurt: a hand on the wound and a hunched back, over whatever animation the game plays (the sums are in wounds.h)
+struct Hurt {
+	uint32_t actor = 0, id = 0, root = 0; DWORD hitT = 0, seenT = 0, healthT = 0, partT = 0; int part = 9, nextPart = -1; float lateral = 0, nextLateral = 0, frac = 1;
+	float hand[2] = { 0, 0 }, hunch = 0, clock = 0; bool on = false, together = false; int freeWas = -1;
+	struct Was { std::string name; uint32_t node; WorldXform anim, ours; }; std::vector<Was> was;      // the bones we turned: what the animation had, and what we wrote
+	std::map<std::string, uint32_t> bones;                                                            // this tick's, empty when not in use
+};
+static std::vector<Hurt> g_hurt;
+static void HurtForget() { g_hurt.clear(); }
+static float HealthLeft(uint32_t actor) {                                 // 0 to 1, or -1 when it can't be told
+	const uint32_t av = actor + 0xA4; uint32_t vt = 0; if (!Rd(av, &vt, 4) || (vt != 0x10869A4 && vt != 0x1086FE4)) return -1.0f;
+	typedef float(__thiscall* GetAV)(void*, uint32_t); GetAV now = nullptr, full = nullptr; if (!Rd(vt + 12, &now, 4) || !Rd(vt + 32, &full, 4) || !now || !full) return -1.0f;      // GetActorValue, GetPermanentActorValue
+	const float h = now((void*)av, 16), m = full((void*)av, 16); return std::isfinite(h) && std::isfinite(m) && m >= 1.0f && m < 1e6f && h <= m * 3.0f ? std::max(0.0f, std::min(1.0f, h / m)) : -1.0f;
+}
+static bool HurtPart(uint32_t actor, int& part, float& lateral) {         // where it was hit: the game's record, else the player's aim
+	const uint32_t root = ActorRoot(actor); WorldXform rw; if (!root || !NodeWorld(root, rw) || rw.S < 0.05f) return false; const DWORD now = GetTickCount(); const HitRec hr = RecentHit(actor, now);
+	if (hr.flags & 0x2000) { part = 9; lateral = 0; return true; }                                     // a blast: the trunk
+	auto bones = CollectBones(root); float pp[21][3]; V3 j[21]; const float k = kUnit / rw.S;
+	auto in = [&](const float* w) { return mulMTV(rw.R, V3{ w[0] - rw.T[0], w[1] - rw.T[1], w[2] - rw.T[2] }) * k; };
+	for (int i = 0; i < 21; i++) { auto it = bones.find(g_rig.part[i].ref); WorldXform w; if (it == bones.end() || !NodeWorld(it->second, w)) return false; j[i] = in(w.T); }
+	for (int i = 0; i < 21; i++) { const bool limb = i == 1 || i == 2 || i == 4 || i == 5 || (i >= 13 && i <= 15) || (i >= 17 && i <= 19); const V3 m = limb ? (j[i] + j[i + 1]) * 0.5f : j[i]; pp[i][0] = m.x; pp[i][1] = m.y; pp[i][2] = m.z; }
+	V3 at{ 0, 0, 0 }; bool placed = false; part = -1;
+	if (hr.ok) { at = in(hr.at); const float a[3] = { at.x, at.y, at.z }; part = PartOfLocation(hr.loc, a, pp); placed = len(at - j[9]) < 1.5f; }
+	if (part < 0) { float ray[6]; if (LastAim(actor, now, ray)) { const V3 o = in(ray), d = mulMTV(rw.R, V3{ ray[3], ray[4], ray[5] }); const float oo[3] = { o.x, o.y, o.z }, dd[3] = { d.x, d.y, d.z }; part = PartOnRay(oo, dd, pp); if (part >= 0) { at = o + d * std::max(0.0f, dot(j[part] - o, d)); placed = true; } } }
+	if (part < 0) return false;
+	const V3 r = j[18] - j[14]; lateral = placed && len(r) > 0.05f ? std::max(-0.13f, std::min(0.13f, dot(at - j[9], r * (1.0f / len(r))))) : 0.0f; return true;
+}
+static void HurtHit(uint32_t a, DWORD now) {
+	uint32_t vt = 0, id = 0; if (!Rd(a, &vt, 4) || vt != 0x1086A6C || !Rd(a + 0x0C, &id, 4)) return;      // people only
+	Hurt* h = nullptr; for (Hurt& x : g_hurt) if (x.actor == a && x.id == id) h = &x;
+	if (h && h->hitT == now) return;                                     // more pellets of the same shot
+	int part = 9; float lat = 0; const bool known = HurtPart(a, part, lat);
+	if (!h) {
+		if (g_hurt.size() >= 24) { size_t old = g_hurt.size(); for (size_t i = 0; i < g_hurt.size(); i++) if (g_hurt[i].was.empty() && (old == g_hurt.size() || (int)(g_hurt[old].hitT - g_hurt[i].hitT) > 0)) old = i; if (old == g_hurt.size()) return; g_hurt.erase(g_hurt.begin() + old); }
+		g_hurt.emplace_back(); h = &g_hurt.back(); h->actor = a; h->id = id; h->part = part; h->lateral = lat; h->partT = h->seenT = now;
+	} else if (known) { if (!h->on) { h->part = part; h->lateral = lat; h->partT = now; h->nextPart = -1; } else if (now - h->partT > 2500 && part != h->part) { h->nextPart = part; h->nextLateral = lat; } }
+	h->hitT = now; h->healthT = 0;
+}
+// Before anything else touches the living: bones that still hold what we wrote get the animation's values back, because the game does not play every bone every frame and our turn must not pile up on itself.
+static void HurtUndo() {
+	for (Hurt& h : g_hurt) {
+		h.bones.clear(); if (h.was.empty()) continue; uint32_t vt = 0, id = 0, ls = 9;
+		if (!Rd(h.actor, &vt, 4) || vt != 0x1086A6C || !Rd(h.actor + 0x0C, &id, 4) || id != h.id || !Rd(h.actor + 0x108, &ls, 4) || ls != 0 || ActorRoot(h.actor) != h.root) { h.was.clear(); h.hand[0] = h.hand[1] = h.hunch = 0; continue; }      // died (the ragdoll takes the pose over as it is), or unloaded
+		h.bones = CollectBones(h.root);
+		for (const Hurt::Was& w : h.was) { auto it = h.bones.find(w.name); WorldXform l; if (it != h.bones.end() && it->second == w.node && NodeLocal(w.node, l) && !memcmp(l.R, w.ours.R, sizeof l.R)) { memcpy(l.R, w.anim.R, sizeof l.R); NodeWriteLocal(w.node, l); } }
+		h.was.clear();
+	}
+}
+static bool HurtRead(Hurt& h, WoundSkel& k, uint32_t* node) {
+	static const char* const names[W_BONES] = { "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck1", "Bip01 Head", "Bip01 L Clavicle", "Bip01 L UpperArm", "Bip01 L Forearm", "Bip01 L Hand", "Bip01 R Clavicle", "Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand" };
+	auto find = [&](const char* n) -> uint32_t { auto it = h.bones.find(n); return it == h.bones.end() ? 0 : it->second; };
+	auto add = [&](uint32_t n, int par) { if (k.count >= 48) return -1; WorldXform l; if (!NodeLocal(n, l) || l.S < 0.02f) return -1; WoundNode& w = k.n[k.count]; w.par = par; w.l = fromMat(l.R); w.t = { l.T[0], l.T[1], l.T[2] }; w.s = l.S; node[k.count] = n; return k.count++; };
+	const uint32_t top = find(names[0]), base = top ? NodeParent(top) : 0; WorldXform bw; if (!base || !NodeWorld(base, bw) || bw.S < 0.02f) return false;
+	k.count = 1; node[0] = base; k.n[0].w = fromMat(bw.R); k.n[0].p = { bw.T[0], bw.T[1], bw.T[2] }; k.n[0].ws = bw.S; k.metre = bw.S / kUnit;
+	for (int b = 0; b < W_BONES; b++) {
+		uint32_t way[16]; int n = 0, par = -1; for (uint32_t x = find(names[b]); x && n < 16; x = NodeParent(x)) { for (int i = 0; i < k.count; i++) if (node[i] == x) par = i; if (par >= 0) break; way[n++] = x; }
+		if (par < 0) return false;
+		while (n > 0) if ((par = add(way[--n], par)) < 0) return false;
+		k.role[b] = par;
+	}
+	k.update(1);
+	WorldXform w; auto at = [&](const char* n, V3& o) { const uint32_t x = find(n); if (!x || !NodeWorld(x, w)) return false; o = { w.T[0], w.T[1], w.T[2] }; return true; };
+	if (!at("Bip01 Pelvis", k.pelvis) || !at("Bip01 L Thigh", k.hip[0]) || !at("Bip01 R Thigh", k.hip[1]) || !at("Bip01 L Calf", k.knee[0]) || !at("Bip01 R Calf", k.knee[1])) return false;
+	for (int s = 0; s < 2; s++) {                                         // the hand's own directions, from where its fingers start; without them the wrist keeps the animation's bend
+		std::vector<uint32_t> kids; if (!NodeChildren(node[k.role[s ? W_RHAND : W_LHAND]], kids)) continue; V3 f{ 0, 0, 0 }, t{ 0, 0, 0 }; bool thumb = false; int nf = 0; std::string low; V3 lowAt{ 0, 0, 0 };
+		for (uint32_t c : kids) { std::string n; WorldXform l; if (!NodeName(c, n) || !NodeLocal(c, l)) continue; const V3 o{ l.T[0], l.T[1], l.T[2] }; if (n.find("Thumb") != std::string::npos) { t = o; thumb = true; } else if (n.find("Finger") != std::string::npos) { f = f + o; nf++; if (low.empty() || n < low) { low = n; lowAt = o; } } }
+		if (!thumb && nf > 1) { t = lowAt; f = f - lowAt; nf--; thumb = true; }
+		if (!thumb || !nf || len(f) < 0.01f) continue;
+		k.finger[s] = wnorm(f); const V3 side = wflat(t, k.finger[s]); if (len(side) < 0.01f) continue; k.thumbSide[s] = wnorm(side); k.fingers[s] = true;
+	}
+	return true;
+}
+static void HurtTick(float dt) {
+	const DWORD now = GetTickCount(); int running = 0;
+	for (size_t i = 0; i < g_hurt.size();) {
+		Hurt& h = g_hurt[i]; uint32_t vt = 0, id = 0, ls = 9; const float d = DistToPlayer(h.actor);
+		if (!Rd(h.actor, &vt, 4) || vt != 0x1086A6C || !Rd(h.actor + 0x0C, &id, 4) || id != h.id || !Rd(h.actor + 0x108, &ls, 4) || (ls != 0 && ls != 3)) { g_hurt.erase(g_hurt.begin() + i); continue; }
+		i++;
+		if (now - h.healthT > 300) {
+			h.healthT = now; h.frac = HealthLeft(h.actor); const bool was = h.on;
+			h.on = h.frac > 0 && h.frac < g_x.holdHealth + (h.on ? 0.08f : 0.0f);
+			if (h.on && !was) { HitData w; uint8_t out = 0; uint32_t idle = 0; const uint32_t p = ActorProcess(h.actor); const bool has = HeldWeapon(h.actor, w); if (p) { Rd(p + 0x135, &out, 1); Rd(p + 0x10C, &idle, 4); } static int said = 0; if (g_x.detailLog && said++ < 60) Log("living: actor %08X is badly hurt (health %.0f%%), wound in the %s, weapon type %d, %s, idle %d", h.id, h.frac * 100, PartName(h.part), has ? w.type : -1, out ? "out" : "away", idle != 0); }
+		}
+		int level = 9; uint32_t p = ActorProcess(h.actor); if (p) Rd(p + 0x28, &level, 4);
+		bool busy = ls != 0 || level != 0 || !Upright(h.actor) || g_crip.count(h.actor); for (auto& g : g_stag) if (g.s->actor == h.actor) busy = true; for (Session* s : g_active) if (s->actor == h.actor) busy = true;
+		if (busy) { h.hand[0] = h.hand[1] = h.hunch = 0; continue; }                                       // on the floor or far off: nothing of ours is on it
+		const bool want = h.on && d >= 0 && (g_x.flinchRange <= 0 || d < g_x.flinchRange) && running < 8;
+		if (!want && h.hunch <= 0 && h.hand[0] <= 0 && h.hand[1] <= 0) continue;
+		running++; h.clock += dt;
+		const uint32_t root = ActorRoot(h.actor); if (!root) continue; if (h.bones.empty() || root != h.root) { h.root = root; h.bones = CollectBones(root); }
+		WoundSkel k; uint32_t node[48]; if (!HurtRead(h, k, node)) { static int said = 0; if (said++ < 5) Log("living: actor %08X has an unusual skeleton, left alone", h.id); g_hurt.erase(g_hurt.begin() + --i); continue; }
+		HitData w; uint8_t out = 0, armour = 0; int16_t action = -1; const bool has = HeldWeapon(h.actor, w); Rd(p + 0x135, &out, 1); Rd(p + 0x128, &armour, 1); Rd(p + 0x2EC, &action, 2);
+		const float apart = len(k.at(W_LHAND) - k.at(W_RHAND)) / k.metre; h.together = apart < (h.together ? 0.27f : 0.21f);
+		int free = want && h.nextPart < 0 && !armour ? FreeHands(has ? w.type : -1, out != 0, action, h.together) : 0;       // power armour is too bulky to reach across
+		if (free) free = HandsFor(h.part, h.lateral, free);
+		if (free != h.freeWas) { static int said = 0; if (g_x.detailLog && said++ < 120) Log("living: actor %08X %s (weapon type %d %s, action %d, hands %.2f m apart)", h.id, free == 0 ? "has no hand for the wound" : free == 1 ? "holds the wound with the left hand" : free == 2 ? "holds the wound with the right hand" : "holds the wound with both hands", has ? w.type : -1, out ? "out" : "away", action, apart); h.freeWas = free; }
+		for (int s = 0; s < 2; s++) h.hand[s] = std::max(0.0f, std::min(1.0f, h.hand[s] + (free >> s & 1 ? dt / 0.45f : -dt / 0.25f)));
+		if (h.nextPart >= 0 && h.hand[0] <= 0 && h.hand[1] <= 0) { h.part = h.nextPart; h.lateral = h.nextLateral; h.nextPart = -1; h.partT = now; }
+		h.hunch = std::max(0.0f, std::min(1.0f, h.hunch + (want ? dt / 0.8f : -dt / 0.6f)));
+		const float bad = g_x.holdHealth > 0 ? std::max(0.0f, std::min(1.0f, 1.0f - h.frac / g_x.holdHealth)) : 0;
+		WoundPlan pl; pl.part = h.part; pl.lateral = h.lateral; pl.level = out != 0; pl.hand[0] = wsteps(0, 1, h.hand[0]); pl.hand[1] = wsteps(0, 1, h.hand[1]);
+		pl.hunch = wsteps(0, 1, h.hunch) * (g_x.hunchDegrees * (0.65f + 0.35f * bad) + 1.5f * std::sin(h.clock * 2.6f));       // the worse, the deeper; and it breathes
+		HurtPose(k, pl); bool sane = true; for (int n = 1; n < k.count; n++) if (!std::isfinite(k.n[n].l.x + k.n[n].l.y + k.n[n].l.z + k.n[n].l.w)) sane = false; if (!sane) continue;
+		for (int n = 1; n < k.count; n++) if (k.n[n].moved) { Hurt::Was x; x.node = node[n]; if (!NodeName(x.node, x.name) || !NodeLocal(x.node, x.anim)) continue; x.ours = x.anim; toMat(k.n[n].l, x.ours.R); if (NodeWriteLocal(x.node, x.ours)) h.was.push_back(x); }
+		if (!h.was.empty()) UpdateBelow(node[k.role[W_SPINE1]]);
+	}
+}
 static void LivingTick() {
+	HurtUndo();
 	static LONG seen = 0; const LONG top = g_dmgN; const DWORD now = GetTickCount(); uint32_t pl = 0; Rd(0x011DEA3C, &pl, 4);
 	if (top - seen > 64) seen = top - 64;
 	for (; seen < top; seen++) {
 		const uint32_t a = (uint32_t)g_dmgActor[seen & 63]; uint32_t ls = 9; if (!a || a == pl || !Rd(a + 0x108, &ls, 4) || ls != 0) continue;
 		if (g_x.flinchRange > 0) { const float d = DistToPlayer(a); if (d < 0 || d > g_x.flinchRange) continue; }
+		if (g_x.holdWound) HurtHit(a, now);
 		float ap[3], vp[3]; if (!AttackerPos(a, ap) || !Rd(a + 0x30, vp, 12)) continue;
 		V3 dir{ vp[0] - ap[0], vp[1] - ap[1], 0 }; const float l = len(dir); if (l < 1.0f) continue; dir = dir * (1.0f / l);
 		if (g_x.crippleStagger) { float c[4]; if (LimbConditions(a, c)) { auto it = g_limbs.find(a); int hit = -1; if (it != g_limbs.end()) for (int k = 0; k < 4; k++) if (it->second[k] > 0 && c[k] <= 0) hit = k; if (g_limbs.size() > 300) g_limbs.clear(); g_limbs[a] = { c[0], c[1], c[2], c[3] }; if (hit >= 0 && (g_x.staggerOverlay ? StartStagger(a, hit, dir * g_x.staggerPush) : StartRagdollStagger(a, hit, dir))) continue; } }
@@ -2019,6 +2131,8 @@ static void LivingTick() {
 		if (first) UpdateBelow(first);
 		i++;
 	}
+	if (!g_x.holdWound) { g_hurt.clear(); return; }                          // switched off: what we wrote was taken back above
+	static double prev = 0; const double n0 = NowMs(); const float wall = prev > 0 ? (float)std::min(0.1, (n0 - prev) / 1000.0) : 0.016f; prev = n0; HurtTick(GameDt(wall));
 }
 static void FeedFace(const Session& s) {                          // what the face should show, from what the body is doing
 	if (s.phase != 2 || s.knock || s.creature) return; if (s.headGone) { FaceDrop(s.actor); return; }
@@ -2045,7 +2159,7 @@ void ObserveTick() {
 		}
 	}
 	PollReloadKey();
-	if (g_x.flinch || g_x.crippleStagger) LivingTick();
+	if (g_x.flinch || g_x.crippleStagger || g_x.holdWound || !g_hurt.empty()) LivingTick();
 	if (g_x.playerDeath) PlayerWatch();
 	KnockWatch(); WatchTick();
 	while (g_qr != g_qw) { uint32_t a = (uint32_t)g_q[g_qr & 15]; g_qr++; Begin(a); }
